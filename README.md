@@ -18,4 +18,3 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 
 - On GitHub Free, private repositories cannot require a passing check before merge, so a failure there is a red ✗, not a block.
 - Pull requests from forks receive no secrets, so the denylist check is skipped for them; the other checks still run.
-- Public repositories are not in `targets.txt` yet: syncing would make `guard.sh` publicly visible in them.

@@ -1,4 +1,4 @@
-# Repos that receive the guardrails check (owner/name). Private repos only for now.
+# Repos that receive the guardrails check (owner/name).
 michaelportale/LocalFlow
 BetItApp/Betit-Cross-Platform
 michaelportale/dynasty-gm
@@ -8,3 +8,7 @@ michaelportale/whoop-dashboard
 michaelportale/local-model-lab
 michaelportale/workout-apps
 michaelportale/chrisportale.com
+michaelportale/openGym
+michaelportale/michaelportale-website
+michaelportale/shiftlab
+michaelportale/michaelportale
