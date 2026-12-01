@@ -35,7 +35,7 @@ agent files, personal denylist, gitleaks, commit identities.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   git push -q -f -u origin chore/guardrails-sync 2>&1 | grep -v '^remote:' || true
-  url=$(gh pr view chore/guardrails-sync --json url --jq .url 2>/dev/null || gh pr create --base "$def" --head chore/guardrails-sync \
+  url=$(gh pr view chore/guardrails-sync --repo "$slug" --json url --jq .url 2>/dev/null || gh pr create --repo "$slug" --base "$def" --head chore/guardrails-sync \
         --title "ci: sync guardrails privacy check" \
         --body "Adds (or updates) the managed guardrails check from michaelportale/guardrails: \`.github/guardrails/guard.sh\` and \`.github/workflows/guardrails.yml\`. Do not edit these here; edit guardrails and re-run \`sync.sh\`.
 
