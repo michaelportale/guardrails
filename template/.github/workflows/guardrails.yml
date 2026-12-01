@@ -1,16 +1,9 @@
-name: guard
+# Managed by michaelportale/guardrails (sync.sh). Do not edit here; edit guardrails and re-sync.
+name: guardrails
 
-# Reusable privacy/hygiene check. Call it from a repo with:
-#   jobs:
-#     guard:
-#       uses: michaelportale/guardrails/.github/workflows/guard.yml@main
-#       secrets:
-#         PERSONAL_DENYLIST: ${{ secrets.PERSONAL_DENYLIST }}
 on:
-  workflow_call:
-    secrets:
-      PERSONAL_DENYLIST:
-        required: false
+  push:
+  pull_request:
 
 permissions:
   contents: read
@@ -25,19 +18,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check out guardrails
-        uses: actions/checkout@v4
-        with:
-          repository: michaelportale/guardrails
-          path: .guardrails
-
       - name: Install gitleaks (pinned, checksum-verified)
         run: |
           v=8.30.1
           f=gitleaks_${v}_linux_x64.tar.gz
           curl -sSLo "$f" "https://github.com/gitleaks/gitleaks/releases/download/v${v}/${f}"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $f" | sha256sum -c -
-          tar -xzf "$f" gitleaks && sudo mv gitleaks /usr/local/bin/
+          tar -xzf "$f" gitleaks && sudo mv gitleaks /usr/local/bin/ && rm -f "$f"
 
       - name: Work out the commit range
         id: range
@@ -54,7 +41,7 @@ jobs:
           else
             head=$AFTER; base=$BEFORE
             if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-              # New branch (or rewritten history): check what it adds over the default branch.
+              # New branch or rewritten history: check what it adds over the default branch.
               base=$(git merge-base "origin/$DEFAULT" "$head" 2>/dev/null || true)
             fi
           fi
@@ -70,4 +57,4 @@ jobs:
           PERSONAL_DENYLIST: ${{ secrets.PERSONAL_DENYLIST }}
           # Fork PRs get no secrets; require the denylist everywhere else.
           REQUIRE_DENYLIST: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '0' || '1' }}
-        run: bash .guardrails/guard.sh range "${{ steps.range.outputs.base }}" "${{ steps.range.outputs.head }}"
+        run: bash .github/guardrails/guard.sh range "${{ steps.range.outputs.base }}" "${{ steps.range.outputs.head }}"
