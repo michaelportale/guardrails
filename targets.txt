@@ -8,7 +8,6 @@ michaelportale/whoop-dashboard
 michaelportale/local-model-lab
 michaelportale/workout-apps
 michaelportale/chrisportale.com
-michaelportale/openGym
 michaelportale/michaelportale-website
 michaelportale/shiftlab
 michaelportale/michaelportale

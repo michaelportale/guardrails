@@ -17,6 +17,7 @@ work=$(mktemp -d)
 
 for slug in "${targets[@]}"; do
   echo "== $slug"
+  if ! gh repo view "$slug" --json name >/dev/null 2>&1; then echo "  skipped: repository not found or no access"; continue; fi
   grep -vE '^\s*(#|$)' "$deny" | gh secret set PERSONAL_DENYLIST --repo "$slug" >/dev/null && echo "  secret PERSONAL_DENYLIST set"
   d="$work/${slug//\//_}"
   gh repo clone "$slug" "$d" -- -q
@@ -35,7 +36,9 @@ agent files, personal denylist, gitleaks, commit identities.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   git push -q -f -u origin chore/guardrails-sync 2>&1 | grep -v '^remote:' || true
-  url=$(gh pr view chore/guardrails-sync --repo "$slug" --json url --jq .url 2>/dev/null || gh pr create --repo "$slug" --base "$def" --head chore/guardrails-sync \
+  # Reuse an open PR only: a merged or closed one from an earlier sync must not hide the new commit.
+  url=$(gh pr list --repo "$slug" --head chore/guardrails-sync --state open --json url --jq '.[0].url // empty')
+  [ -n "$url" ] || url=$(gh pr create --repo "$slug" --base "$def" --head chore/guardrails-sync \
         --title "ci: sync guardrails privacy check" \
         --body "Adds (or updates) the managed guardrails check from michaelportale/guardrails: \`.github/guardrails/guard.sh\` and \`.github/workflows/guardrails.yml\`. Do not edit these here; edit guardrails and re-run \`sync.sh\`.
 
