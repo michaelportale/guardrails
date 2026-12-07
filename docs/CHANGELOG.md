@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-07 — Local hooks refuse to commit without a denylist
+- Why: on a new or rebuilt machine the denylist file is absent, and `guard.sh` then skips the denylist check without a word; only CI enforced it.
+- `local/git-hooks/_dispatch`: pre-commit and commit-msg block when there is no denylist file with at least one term and no `PERSONAL_DENYLIST`. The one-off bypass variable still works. `guard.sh` is unchanged, so CI and cloud behaviour are the same.
+- `local/install.sh`: `--check` lists a missing denylist; install prints an action line. It never creates the file.
+
 ## 2026-12-07 — sync.sh opens a new PR after an earlier one merged
 - Why: re-running `sync.sh` reused the merged PR from the previous sync, so 10 repos got the updated branch pushed but no open PR, and kept running the old check.
 - `sync.sh` reuses only an open `chore/guardrails-sync` PR and creates one otherwise; a missing or inaccessible repo is skipped instead of aborting the run.
