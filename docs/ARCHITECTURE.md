@@ -11,7 +11,7 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 | `sync.sh` | Copies `guard.sh` and the workflow into each repository in `targets.txt`, sets the `PERSONAL_DENYLIST` secret, and opens a PR. |
 | `targets.txt` | Repositories that receive the check. |
 | `local/git-hooks/_dispatch` | Versioned copy of the global hook dispatcher. |
-| `local/claude/block-bypass.sh` | Claude Code PreToolUse hook that refuses hook bypasses, identity changes and force-pushes to main. |
+| `local/claude/block-bypass.sh` | Claude Code PreToolUse hook that refuses hook bypasses, identity changes, force-pushes to main, and Bash reads of the denylist or `.env` files. |
 | `local/install.sh` | Idempotent installer for the local half (gitleaks, hook links, git config, Claude hook and settings). |
 | `tests/run.sh` | End-to-end tests in throwaway repositories, plus shellcheck. Run by `.github/workflows/self-test.yml`. |
 

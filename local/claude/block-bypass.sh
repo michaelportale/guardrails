@@ -6,6 +6,8 @@
 #   - setting core.hooksPath (git config, git -c)     (detaches the global hook)
 #   - force-pushing to main or master                 (--force, -f, --force-with-lease, +ref)
 #   - setting user.email (git config, git -c)         (commit identity is fixed per machine)
+#   - any command that names the personal denylist    (permissions.deny only covers the Read tool)
+#   - reading a .env file with cat, grep, source, <...(templates like .env.example are fine)
 # Exit 2 tells Claude Code to block the call and show the reason to the model.
 # A speed bump, not a sandbox: a command written into a script file is not inspected.
 set -u
@@ -20,7 +22,39 @@ block() { echo "Blocked by block-bypass.sh: $1. The privacy checks stay on; fix 
 
 case "$cmd" in
   *PRIVACY_HOOK_SKIP=*) block "PRIVACY_HOOK_SKIP bypasses the pre-commit privacy check" ;;
+  *personal-denylist*) echo "Blocked by block-bypass.sh: the personal denylist is never read, printed or edited by an agent. Ask the user to change it." >&2; exit 2 ;;
 esac
+
+# A real .env file (not a committed template such as .env.example).
+is_env_file() {
+  local b=${1##*/}
+  case "$b" in
+    .env.example|.env.sample|.env.template|.env.dist|.env.*.example|.env.*.sample|.env.*.template) return 1 ;;
+    .env|.env.*) return 0 ;;
+  esac
+  return 1
+}
+env_reader() {
+  case "${1##*/}" in
+    cat|tac|less|more|head|tail|bat|nl|grep|egrep|fgrep|rg|ag|awk|gawk|sed|cut|sort|uniq|strings|xxd|od|hexdump|base64|source|.|diff|cmp|jq|yq|dotenv|envsubst|scp|rsync|curl|open|code|vim|vi|nano) return 0 ;;
+  esac
+  return 1
+}
+check_env_read() {
+  local first="" w prev=""
+  for w in "$@"; do
+    case "$w" in *=*) [ -z "$first" ] && continue ;; esac # leading VAR=value
+    [ -z "$first" ] && first=$w
+    case "$w" in
+      \<?*) is_env_file "${w#<}" && block "reading ${w#<} (secrets stay out of the transcript)" ;;
+    esac
+    if [ "$prev" = "<" ] && is_env_file "$w"; then block "reading $w (secrets stay out of the transcript)"; fi
+    if [ "$w" != "$first" ] && env_reader "$first" && { is_env_file "$w" || is_env_file "${w##*@}"; }; then
+      block "${first##*/} $w would put secrets in the transcript"
+    fi
+    prev=$w
+  done
+}
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 protected_key() { case "$(lower "$1")" in core.hookspath|user.email) return 0 ;; esac; return 1; }
@@ -132,6 +166,7 @@ for sep in '&&' '||' ';' '|' '(' ')' '&'; do flat=${flat//"$sep"/$nl}; done
 while IFS= read -r line; do
   # shellcheck disable=SC2206 # word splitting is the point; globbing is off
   words=($line)
+  [ ${#words[@]} -gt 0 ] && check_env_read "${words[@]}"
   i=0
   while [ $i -lt ${#words[@]} ]; do
     case "${words[$i]##*/}" in

@@ -9,6 +9,7 @@ Newest first.
 - Template workflow: `actions/checkout` pinned to the v4.2.2 SHA, `curl -f`, passes the `ALLOWED_COMMIT_EMAILS` repository variable.
 - Fixed a pipefail race that could skip the AGENTS.md line cap.
 - `local/`: versioned dispatch hook, Claude Code `block-bypass.sh` hook, idempotent `install.sh` (`--check`, `--diff`).
+- `block-bypass.sh` also refuses Bash reads of the personal denylist and of `.env` files, since the `permissions.deny` Read rules only cover the Read tool.
 - `tests/run.sh` plus a `self-test` workflow with pinned gitleaks and shellcheck.
 - Added `michaelportale/agent-skills` to targets (not yet synced).
 

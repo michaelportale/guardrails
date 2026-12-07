@@ -22,7 +22,7 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 ## Local half (`local/`)
 
 - `local/git-hooks/_dispatch`: the global hook dispatcher (`core.hooksPath`). It runs `guard.sh staged` on pre-commit and chains each repository's own hooks.
-- `local/claude/block-bypass.sh`: a Claude Code `PreToolUse` hook for Bash. It refuses `git commit --no-verify`/`-n`, `PRIVACY_HOOK_SKIP=1`, setting `core.hooksPath` or `user.email`, and force-pushing to main or master. It is a speed bump, not a sandbox.
+- `local/claude/block-bypass.sh`: a Claude Code `PreToolUse` hook for Bash. It refuses `git commit --no-verify`/`-n`, `PRIVACY_HOOK_SKIP=1`, setting `core.hooksPath` or `user.email`, force-pushing to main or master, and Bash commands that read the personal denylist or a `.env` file (the `permissions.deny` Read rules only cover the Read tool). It is a speed bump, not a sandbox.
 - `local/install.sh`: installs all of the above, plus a pinned gitleaks and `permissions.deny` rules for the denylist and `.env*` in `~/.claude/settings.json`. It is idempotent and merges without removing anything. Run it from the checkout you keep on main, because the hook links point into it. `--check` reports what is missing; `--diff` shows the settings change.
 
 ## Tests
