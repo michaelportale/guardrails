@@ -17,6 +17,7 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 
 ## Data flow
 - Local: `~/.config/git/hooks/_dispatch` (global `core.hooksPath`) runs `guard.sh staged` on pre-commit and `guard.sh msg` on commit-msg via `git config --global guardrails.script`, then chains each repository's own hooks.
+- Missing denylist: `guard.sh` skips the denylist check when it has no terms (CI sets `REQUIRE_DENYLIST=1`; cloud sessions have none). The local dispatcher refuses pre-commit and commit-msg instead, so a new machine is not silently unprotected. The only backup is the user's password manager; GitHub secrets cannot be read back.
 - CI: each repository runs its vendored copy on push and pull request. `guard.sh ci-range` picks the range; a first push or force-push to the default branch checks its whole history. Fork PRs get no secrets, so the denylist step is skipped for them.
 - Identity: commit emails must be on the allowlist in `guard.sh`, in both modes. The denylist identity check still runs as well.
 - Claude Code: `~/.claude/hooks/block-bypass.sh` (installed by `local/install.sh`) refuses Bash commands that would skip or detach the hook, change `user.email`, or force-push to main.

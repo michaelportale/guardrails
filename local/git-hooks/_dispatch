@@ -9,6 +9,17 @@ set -u
 name=$(basename "$0")
 top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
+# guard.sh skips the denylist check when there is no list (CI and cloud sessions rely on that).
+# On this machine a missing list means the check is silently off, so refuse to commit instead.
+if { [ "$name" = "pre-commit" ] || [ "$name" = "commit-msg" ]; } && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ] \
+  && [ -z "${PERSONAL_DENYLIST:-}" ] \
+  && ! grep -qvE '^[[:space:]]*(#|$)' "$HOME/.config/git/personal-denylist" 2>/dev/null; then
+  printf '\033[31m%s\033[0m\n' "Blocked: no personal denylist on this machine, so the personal-data check would be skipped." >&2
+  echo "  Restore ~/.config/git/personal-denylist (one term per line) from your password manager." >&2
+  echo "  One-off bypass (be sure): PRIVACY_HOOK_SKIP=1 git commit ..." >&2
+  exit 1
+fi
+
 if [ "$name" = "pre-commit" ] && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ]; then
   # All checks live in guardrails/guard.sh (same script CI runs). Override with: git config --global guardrails.script <path>
   guard=$(git config --global guardrails.script 2>/dev/null || echo "$HOME/Projects/guardrails/guard.sh")

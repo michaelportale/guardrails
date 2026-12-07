@@ -11,6 +11,7 @@
 # 4. ~/.claude/hooks/block-bypass.sh (Claude Code PreToolUse hook for Bash)
 # 5. ~/.claude/settings.json: that hook, and permissions.deny for the denylist and .env files.
 #    Merged with jq; nothing already there is removed. A backup is kept as settings.json.bak.
+# 6. Reports a missing personal denylist (never creates it; the commit hooks refuse to commit without it).
 #
 # Run it from the checkout you keep on main: the hook links point into it.
 set -euo pipefail
@@ -128,6 +129,12 @@ if [ -n "$(settings_diff)" ]; then
     merged_settings > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$settings"
     echo "updated settings.json (backup: settings.json.bak)"
   fi
+fi
+
+# 6. The denylist itself. It is personal, so this script never creates it; commits are refused until it exists.
+if [ -z "${PERSONAL_DENYLIST:-}" ] && ! grep -qvE '^[[:space:]]*(#|$)' "$HOME/.config/git/personal-denylist" 2>/dev/null; then
+  if [ "$mode" = check ]; then need "the denylist at ~/.config/git/personal-denylist (restore it from your password manager)"
+  else echo "ACTION NEEDED: restore ~/.config/git/personal-denylist from your password manager; commits are refused until it exists."; fi
 fi
 
 if [ "$mode" = check ]; then

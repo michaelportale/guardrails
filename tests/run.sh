@@ -95,6 +95,16 @@ new_repo; git -C "$repo" config core.hooksPath "$hooks"; git config --global gua
 echo c > "$repo/c"; git -C "$repo" add c
 expect 1 "hook refuses a denylisted message" env PERSONAL_DENYLIST=zebrafixture git -C "$repo" commit -qm "zebrafixture fix"
 expect 0 "hook accepts a clean message" env PERSONAL_DENYLIST=zebrafixture git -C "$repo" commit -qm "Clean fix"
+echo d > "$repo/d"; git -C "$repo" add d
+expect 1 "hook refuses to commit when this machine has no denylist" git -C "$repo" commit -qm "No list"
+output_has "no personal denylist on this machine"
+mkdir -p "$HOME/.config/git"; printf '# comment only\n\n' > "$HOME/.config/git/personal-denylist"
+expect 1 "hook treats a comment-only denylist as missing" git -C "$repo" commit -qm "Empty list"
+expect 0 "PRIVACY_HOOK_SKIP=1 still bypasses the missing-list check" env PRIVACY_HOOK_SKIP=1 git -C "$repo" commit -qm "Skip"
+echo e > "$repo/e"; git -C "$repo" add e
+printf 'zebrafixture\n' > "$HOME/.config/git/personal-denylist"
+expect 0 "hook commits once the denylist file exists" git -C "$repo" commit -qm "With list"
+rm -f "$HOME/.config/git/personal-denylist"
 git config --global --unset guardrails.script
 
 echo "# commit identity allowlist"
@@ -207,6 +217,10 @@ expect 0 "--diff changes nothing" bash "$root/local/install.sh" --diff
 # shellcheck disable=SC2016 # settings.json must hold a literal $HOME
 output_has '"command": "\"$HOME\"/.claude/hooks/block-bypass.sh"'
 expect 0 "install" bash "$root/local/install.sh"
+output_has "ACTION NEEDED"
+expect 1 "--check still fails while the denylist is missing" bash "$root/local/install.sh" --check
+output_has "personal-denylist (restore it"
+mkdir -p "$HOME/.config/git"; printf 'zebrafixture\n' > "$HOME/.config/git/personal-denylist"
 expect 0 "--check passes after install" bash "$root/local/install.sh" --check
 before=$(shasum "$HOME/.claude/settings.json")
 expect 0 "second install" bash "$root/local/install.sh"
