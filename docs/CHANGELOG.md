@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-07 — sync.sh opens a new PR after an earlier one merged
+- Why: re-running `sync.sh` reused the merged PR from the previous sync, so 10 repos got the updated branch pushed but no open PR, and kept running the old check.
+- `sync.sh` reuses only an open `chore/guardrails-sync` PR and creates one otherwise; a missing or inaccessible repo is skipped instead of aborting the run.
+- `targets.txt`: removed `michaelportale/openGym` (repository no longer exists).
+
 ## 2026-12-05 — Identity allowlist, CI range fix, local half versioned
 - Why: agent-skills commits were authored as `maintainer@users.noreply.github.com`, which GitHub links to an unrelated account, and the denylist cannot catch addresses it doesn't list.
 - `guard.sh`: commit identity allowlist in both modes, overridable with `ALLOWED_COMMIT_EMAILS`; it also allows `noreply@anthropic.com` (Claude cloud commits) and the legacy username noreply.
