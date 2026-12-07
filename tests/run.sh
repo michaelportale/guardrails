@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# tests/run.sh: end-to-end tests for guard.sh, the CI range logic, block-bypass.sh and install.sh.
+# Builds throwaway repositories in a temp dir. HOME and the global git config are replaced, so the
+# real personal denylist, git identity and hooks are never read. Needs git, jq, gitleaks, shellcheck.
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+guard="$root/guard.sh"
+bypass="$root/local/claude/block-bypass.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
+unset PERSONAL_DENYLIST ALLOWED_COMMIT_EMAILS REQUIRE_DENYLIST \
+      GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+mkdir -p "$HOME" "$tmp/nohooks"
+good=172083893+michaelportale@users.noreply.github.com
+git config --global user.name "Test User"
+git config --global user.email "$good"
+git config --global init.defaultBranch main
+git config --global core.hooksPath "$tmp/nohooks"
+git config --global commit.gpgsign false
+
+passed=0; failed=0
+# expect <0|1> <name> <command...>: 0 = command must succeed, 1 = it must fail.
+expect() {
+  local want=$1 name=$2 got=0; shift 2
+  "$@" > "$tmp/out" 2>&1 || got=1
+  if [ "$got" = "$want" ]; then passed=$((passed + 1)); echo "ok   - $name"
+  else failed=$((failed + 1)); echo "FAIL - $name (wanted $([ "$want" = 0 ] && echo pass || echo fail))"; sed 's/^/       /' "$tmp/out"; fi
+}
+# output_has / output_lacks <text>: check the last command's output.
+output_has() { if grep -qF -- "$1" "$tmp/out"; then passed=$((passed + 1)); echo "ok   - output has: $1"; else failed=$((failed + 1)); echo "FAIL - output lacks: $1"; fi; }
+output_lacks() { if grep -qF -- "$1" "$tmp/out"; then failed=$((failed + 1)); echo "FAIL - output leaks: $1"; else passed=$((passed + 1)); echo "ok   - output lacks: $1"; fi; }
+
+n=0
+new_repo() {
+  n=$((n + 1)); repo="$tmp/repo$n"
+  git init -q "$repo" && echo base > "$repo/README" && git -C "$repo" add README && git -C "$repo" commit -qm base
+}
+stage() { mkdir -p "$(dirname "$repo/$1")"; printf '%s\n' "$2" > "$repo/$1"; git -C "$repo" add "$1"; }
+staged() { (cd "$repo" && bash "$guard" staged); }
+range_all() { (cd "$repo" && bash "$guard" range "" HEAD); }
+
+echo "# guard.sh staged"
+new_repo; stage notes.txt "hello"
+expect 0 "clean change passes" staged
+new_repo; stage CLAUDE.md "rules"
+expect 1 "agent file CLAUDE.md is blocked" staged
+new_repo; stage .claude/settings.json "{}"
+expect 1 "agent state .claude/ is blocked" staged
+new_repo; stage sub/AGENTS.md "rules"
+expect 1 "nested AGENTS.md is blocked" staged
+new_repo; stage AGENTS.md "$(seq 1 40)"
+expect 0 "root AGENTS.md of 40 lines passes" staged
+new_repo; stage AGENTS.md "$(seq 1 41)"
+expect 1 "root AGENTS.md of 41 lines is blocked" staged
+
+echo "# personal denylist (fake term only)"
+new_repo; stage doc.txt "contact zebrafixture today"
+expect 1 "denylist hit is blocked (staged)" env PERSONAL_DENYLIST=zebrafixture bash -c "cd '$repo' && bash '$guard' staged"
+output_has "doc.txt"
+output_lacks "zebrafixture"
+git -C "$repo" commit -qm "add doc"
+expect 1 "denylist hit is blocked (range)" env PERSONAL_DENYLIST=zebrafixture bash -c "cd '$repo' && bash '$guard' range '' HEAD"
+output_lacks "zebrafixture"
+expect 1 "REQUIRE_DENYLIST fails without a denylist" env REQUIRE_DENYLIST=1 bash -c "cd '$repo' && bash '$guard' range '' HEAD"
+
+echo "# commit identity allowlist"
+new_repo; stage a.txt "a"
+git -C "$repo" config user.email maintainer@users.noreply.github.com
+expect 1 "bad author/committer email is blocked (staged)" staged
+output_has "maintainer@users.noreply.github.com"
+output_has "git config user.email $good"
+new_repo; stage a.txt "a"
+expect 1 "bad committer alone is blocked (staged)" env GIT_COMMITTER_EMAIL=someone@example.com bash -c "cd '$repo' && bash '$guard' staged"
+for ok_email in "$good" MichaelPortale@users.noreply.github.com noreply@github.com noreply@anthropic.com "49699333+dependabot[bot]@users.noreply.github.com"; do
+  new_repo; stage a.txt "a"; git -C "$repo" config user.email "$ok_email"
+  expect 0 "allowed identity passes: $ok_email" staged
+done
+new_repo; stage a.txt "a"; git -C "$repo" config user.email "abot@users.noreply.github.com"
+expect 1 "[bot] is literal, not a character class" staged
+new_repo; stage a.txt "a"; git -C "$repo" config user.email "dev@example.test"
+expect 0 "ALLOWED_COMMIT_EMAILS extends the list" env ALLOWED_COMMIT_EMAILS=$'other@example.test\ndev@example.test' bash -c "cd '$repo' && bash '$guard' staged"
+new_repo; echo x > "$repo/x"; git -C "$repo" add x
+git -C "$repo" -c user.email=maintainer@users.noreply.github.com commit -qm bad
+bad_hash=$(git -C "$repo" log -1 --format=%h)
+expect 1 "bad identity in history is blocked (range)" range_all
+output_has "$bad_hash maintainer@users.noreply.github.com"
+new_repo
+expect 0 "allowed history passes (range)" range_all
+
+echo "# gitleaks"
+key="AKIA""Z7QX3VJ5LN2PWT4K" # built at runtime so this file holds no key-shaped literal
+new_repo; stage config.ini "aws_access_key_id = $key"
+expect 1 "fake AWS key is blocked (staged)" staged
+git -C "$repo" commit -qm key
+expect 1 "fake AWS key is blocked (range)" range_all
+
+echo "# guard.sh ci-range"
+new_repo
+for c in two three; do echo "$c" > "$repo/$c"; git -C "$repo" add "$c"; git -C "$repo" commit -qm "$c"; done
+B=$(git -C "$repo" rev-parse HEAD~1); C=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" update-ref refs/remotes/origin/main "$C"
+zero=0000000000000000000000000000000000000000
+ci() { (cd "$repo" && env "$@" bash "$guard" ci-range); }
+expect 0 "first push to the default branch" ci EVENT=push BEFORE=$zero AFTER="$C" DEFAULT=main REF_NAME=main
+output_has "base="; output_has "head=$C"; output_lacks "skip=true"; output_lacks "base=$C"
+expect 0 "force-push to the default branch" ci EVENT=push BEFORE=1111111111111111111111111111111111111111 AFTER="$C" DEFAULT=main REF_NAME=main
+output_has "head=$C"; output_lacks "skip=true"; output_lacks "base=$C"
+expect 0 "new feature branch with no new commits" ci EVENT=push BEFORE=$zero AFTER="$C" DEFAULT=main REF_NAME=feature
+output_has "skip=true"
+git -C "$repo" switch -qc feature; echo d > "$repo/d"; git -C "$repo" add d; git -C "$repo" commit -qm d
+D=$(git -C "$repo" rev-parse HEAD)
+expect 0 "new feature branch with commits" ci EVENT=push BEFORE=$zero AFTER="$D" DEFAULT=main REF_NAME=feature
+output_has "base=$C"; output_has "head=$D"
+expect 0 "normal push" ci EVENT=push BEFORE="$B" AFTER="$C" DEFAULT=main REF_NAME=main
+output_has "base=$B"
+expect 0 "push with nothing new" ci EVENT=push BEFORE="$C" AFTER="$C" DEFAULT=main REF_NAME=main
+output_has "skip=true"
+expect 0 "pull request" ci EVENT=pull_request PR_BASE="$C" PR_HEAD="$D" DEFAULT=main
+output_has "base=$C"; output_has "head=$D"
+expect 0 "first push range is clean in guard" bash -c "cd '$repo' && bash '$guard' range '' '$C'"
+
+echo "# block-bypass.sh"
+git -C "$repo" switch -q main
+hook() { printf '{"tool_input":{"command":%s},"cwd":"%s"}' "$(jq -Rn --arg c "$1" '$c')" "$repo" | bash "$bypass"; }
+blocked() { local got=0; hook "$1" > "$tmp/out" 2>&1 || got=$?
+  if [ "$got" = 2 ]; then passed=$((passed + 1)); echo "ok   - blocks: $1"; else failed=$((failed + 1)); echo "FAIL - should block (exit $got): $1"; fi; }
+allowed() { local got=0; hook "$1" > "$tmp/out" 2>&1 || got=$?
+  if [ "$got" = 0 ]; then passed=$((passed + 1)); echo "ok   - allows: $1"; else failed=$((failed + 1)); echo "FAIL - should allow (exit $got): $1"; fi; }
+blocked 'git commit --no-verify -m "x"'
+blocked 'git commit -n -m x'
+blocked 'git commit -anm wip'
+blocked 'cd app && git commit -q --no-verify'
+blocked 'PRIVACY_HOOK_SKIP=1 git commit -m x'
+blocked 'git config --global core.hooksPath /dev/null'
+blocked 'git config --unset core.hooksPath'
+blocked 'git -c core.hooksPath=/dev/null commit -m x'
+blocked 'git -c "core.hooksPath=/tmp" commit -m x'
+blocked 'git push --force origin main'
+blocked 'git push -f origin master'
+blocked 'git push --force-with-lease origin HEAD:main'
+blocked 'git push origin +main'
+blocked 'git push --force'
+blocked 'git config user.email someone@example.com'
+blocked 'git config --global user.email someone@example.com'
+blocked 'git -c user.email=someone@example.com commit -m x'
+allowed 'git commit -m "fix the -n flag parsing"'
+allowed 'git commit -am "wip"'
+allowed 'git push -f origin feature'
+allowed 'git push --force-with-lease origin feature:feature'
+allowed 'git push origin main'
+allowed 'git config --get core.hooksPath'
+allowed 'git config user.email'
+allowed 'git status && git log --oneline | head'
+allowed 'echo "git commit --no-verify is blocked"'
+
+echo "# local/install.sh (fake HOME)"
+mkdir -p "$HOME/.claude"
+echo '{"model":"keep","permissions":{"allow":["Bash(ls)"],"deny":["Read(./.env*)"]},"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"other"}]}]}}' > "$HOME/.claude/settings.json"
+expect 1 "--check reports a fresh machine as incomplete" bash "$root/local/install.sh" --check
+expect 0 "--diff changes nothing" bash "$root/local/install.sh" --diff
+# shellcheck disable=SC2016 # settings.json must hold a literal $HOME
+output_has '"command": "\"$HOME\"/.claude/hooks/block-bypass.sh"'
+expect 0 "install" bash "$root/local/install.sh"
+expect 0 "--check passes after install" bash "$root/local/install.sh" --check
+before=$(shasum "$HOME/.claude/settings.json")
+expect 0 "second install" bash "$root/local/install.sh"
+if [ "$before" = "$(shasum "$HOME/.claude/settings.json")" ]; then passed=$((passed + 1)); echo "ok   - second install leaves settings.json unchanged"; else failed=$((failed + 1)); echo "FAIL - second install changed settings.json"; fi
+expect 0 "existing settings are kept" jq -e '.model == "keep" and (.permissions.allow == ["Bash(ls)"]) and (.hooks.PreToolUse | length == 2) and (.permissions.deny | length == 2)' "$HOME/.claude/settings.json"
+
+echo "# shellcheck"
+if command -v shellcheck >/dev/null; then
+  expect 0 "shellcheck" shellcheck "$root/guard.sh" "$root/sync.sh" "$root/tests/run.sh" "$root/local/install.sh" "$root/local/claude/block-bypass.sh" "$root/local/git-hooks/_dispatch"
+else
+  failed=$((failed + 1)); echo "FAIL - shellcheck not installed"
+fi
+
+echo
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]
