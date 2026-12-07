@@ -4,12 +4,15 @@
 #   guard.sh staged                 check what is staged (local pre-commit hook)
 #   guard.sh range <base> <head>    check every commit in base..head (CI); base may be "" for "all of head"
 #   guard.sh ci-range               print base=/head=/skip= for the CI workflow (reads the env vars below)
+#   guard.sh msg <file>             check a commit message (local commit-msg hook)
 #
 # Checks
 #   1. Agent rule files and working notes (plans, specs, handoffs...) are never committed.
 #      Exception: one root AGENTS.md, at most AGENTS_MD_MAX_LINES (40) lines.
-#   2. Personal denylist terms never appear in added lines (values are never printed).
+#   2. Personal denylist terms never appear in added lines or commit messages (values are never printed).
 #      Terms come from $PERSONAL_DENYLIST (newline-separated) or ~/.config/git/personal-denylist.
+#      A term matches anywhere, case-insensitive; prefix it with "=" to match whole words only
+#      (so "=hell" catches "hell" but not "shell").
 #   3. gitleaks finds no secrets.
 #   4. (range mode) No commit author/committer email is on the denylist.
 #   5. Every author/committer email is on the allowlist (staged: `git var`; range: every commit).
@@ -50,6 +53,41 @@ if [ "$mode" = ci-range ]; then
   exit 0
 fi
 
+# Personal denylist: substring terms in $sub_terms, whole-word ("=term") terms in $word_terms.
+sub_terms=$(mktemp); word_terms=$(mktemp); trap 'rm -f "$sub_terms" "$word_terms"' EXIT
+{
+  if [ -n "${PERSONAL_DENYLIST:-}" ]; then printf '%s\n' "$PERSONAL_DENYLIST"
+  elif [ -f "$HOME/.config/git/personal-denylist" ]; then cat "$HOME/.config/git/personal-denylist"; fi
+} | sed 's/[[:space:]]*$//' | grep -vE '^[[:space:]]*(#|$)' | while IFS= read -r t; do
+  case "$t" in =?*) printf '%s\n' "${t#=}" >> "$word_terms" ;; *) printf '%s\n' "$t" >> "$sub_terms" ;; esac
+done
+have_terms=0; { [ -s "$sub_terms" ] || [ -s "$word_terms" ]; } && have_terms=1
+# deny_grep: print the stdin lines that contain a denylist term.
+deny_grep() {
+  local in
+  in=$(cat)
+  { [ -s "$sub_terms" ] && printf '%s\n' "$in" | grep -iFf "$sub_terms"
+    [ -s "$word_terms" ] && printf '%s\n' "$in" | grep -iwFf "$word_terms"; } | sort -u
+  return 0
+}
+no_denylist() {
+  if [ "${REQUIRE_DENYLIST:-0}" = 1 ]; then red "Blocked: no personal denylist available (set the PERSONAL_DENYLIST secret)."; return 1; fi
+  return 0
+}
+
+# msg: check a commit message file (comment lines and anything below the scissors line are ignored).
+if [ "$mode" = msg ]; then
+  file=${2:-}
+  [ -f "$file" ] || { echo "usage: guard.sh msg <commit-message-file>" >&2; exit 2; }
+  [ "$have_terms" = 1 ] || { no_denylist; exit $?; }
+  if [ -n "$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$file" | grep -v '^#' | deny_grep)" ]; then
+    red "Blocked: the commit message contains a personal-denylist term (not shown)."
+    echo "  Reword it: git commit -e -F .git/COMMIT_EDITMSG" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
 case "$mode" in
   staged)
     changed_files() { git diff --cached --name-only --diff-filter=ACMR; }
@@ -62,7 +100,7 @@ case "$mode" in
     added_lines()   { git log -p -U0 --no-color --format= --diff-filter=ACMR "$rev"; }
     agents_md()     { git show "$head:AGENTS.md" 2>/dev/null; }
     ;;
-  *) echo "usage: guard.sh staged | guard.sh range <base> <head> | guard.sh ci-range" >&2; exit 2 ;;
+  *) echo "usage: guard.sh staged | guard.sh range <base> <head> | guard.sh ci-range | guard.sh msg <file>" >&2; exit 2 ;;
 esac
 
 # 1) Agent files and working notes.
@@ -84,32 +122,36 @@ if grep -qx 'AGENTS.md' <<<"$(changed_files)"; then
 fi
 
 # 2) Personal denylist.
-terms=$(mktemp); trap 'rm -f "$terms"' EXIT
-if [ -n "${PERSONAL_DENYLIST:-}" ]; then
-  printf '%s\n' "$PERSONAL_DENYLIST" | grep -vE '^\s*(#|$)' > "$terms" || true
-elif [ -f "$HOME/.config/git/personal-denylist" ]; then
-  grep -vE '^\s*(#|$)' "$HOME/.config/git/personal-denylist" > "$terms" || true
-fi
-if [ -s "$terms" ]; then
+if [ "$have_terms" = 1 ]; then
   pii_hits=$(added_lines | awk '/^\+\+\+ /{f=substr($0,7);next} /^\+/{print f "\t" substr($0,2)}' \
-             | grep -iFf "$terms" | cut -f1 | sort -u || true)
+             | deny_grep | cut -f1 | sort -u)
   if [ -n "$pii_hits" ]; then
     red "Blocked: personal information (denylist) in:"
     printf '%s\n' "$pii_hits" | indent
     fail=1
   fi
-  # 4) Commit identities (range mode only).
   if [ "$mode" = range ]; then
-    id_hits=$(git log --format='%h %ae%n%h %ce' "$rev" | grep -iFf "$terms" | cut -d' ' -f1 | sort -u | tr '\n' ' ' || true)
+    # Commit messages (the local commit-msg hook checks them before they exist; this covers CI).
+    msg_hits=$(git log --format='%h%x09%B%x1e' "$rev" \
+               | awk 'BEGIN{RS="\036"} {sub(/^\n+/, ""); n=index($0, "\t"); h=substr($0, 1, n-1); m=substr($0, n+1); k=split(m, L, "\n"); for (i=1; i<=k; i++) print h "\t" L[i]}' \
+               | deny_grep | cut -f1 | sort -u | tr '\n' ' ')
+    if [ -n "$msg_hits" ]; then
+      red "Blocked: a commit message contains a personal-denylist term (not shown): $msg_hits"
+      echo "  Reword before pushing: git rebase -i <base> and mark them 'reword'." >&2
+      fail=1
+    fi
+  fi
+  # 4) Commit identities (range mode only).
+  if [ "$mode" = range ] && [ -s "$sub_terms" ]; then
+    id_hits=$(git log --format='%h %ae%n%h %ce' "$rev" | grep -iFf "$sub_terms" | cut -d' ' -f1 | sort -u | tr '\n' ' ' || true)
     if [ -n "$id_hits" ]; then
       red "Blocked: a personal email is the author/committer of commit(s): $id_hits"
       echo "  Use your GitHub noreply address (git config user.email)." >&2
       fail=1
     fi
   fi
-elif [ "${REQUIRE_DENYLIST:-0}" = 1 ]; then
-  red "Blocked: no personal denylist available (set the PERSONAL_DENYLIST secret)."
-  fail=1
+else
+  no_denylist || fail=1
 fi
 
 # 5) Commit identity allowlist. These addresses are public in every commit, so they live here.

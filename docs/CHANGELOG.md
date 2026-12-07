@@ -8,6 +8,7 @@ Newest first.
 - `guard.sh ci-range`: replaces the inline workflow bash. A first push or force-push to the default branch now checks the whole history instead of skipping.
 - Template workflow: `actions/checkout` pinned to the v4.2.2 SHA, `curl -f`, passes the `ALLOWED_COMMIT_EMAILS` repository variable.
 - Fixed a pipefail race that could skip the AGENTS.md line cap.
+- Commit messages are now checked against the denylist: `guard.sh msg` from the commit-msg hook locally, and every message in the range in CI. Denylist entries prefixed with `=` match whole words only.
 - `local/`: versioned dispatch hook, Claude Code `block-bypass.sh` hook, idempotent `install.sh` (`--check`, `--diff`).
 - `block-bypass.sh` also refuses Bash reads of the personal denylist and of `.env` files, since the `permissions.deny` Read rules only cover the Read tool.
 - `tests/run.sh` plus a `self-test` workflow with pinned gitleaks and shellcheck.

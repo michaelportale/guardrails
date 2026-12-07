@@ -10,7 +10,7 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 ## What it checks
 
 1. Agent rule files and working notes are never committed (plans, specs, handoffs, ideation, reviews, agent tool state). One root `AGENTS.md` is allowed, capped at 40 lines.
-2. Terms from a personal denylist never appear in added lines. The denylist is not in any repository: locally it is `~/.config/git/personal-denylist`; in CI it is the `PERSONAL_DENYLIST` repository secret (`sync.sh` sets it). Matched values are never printed.
+2. Terms from a personal denylist never appear in added lines or commit messages (locally via the `commit-msg` hook, `guard.sh msg`; in CI via every commit in the range). A term matches anywhere, case-insensitive; prefix it with `=` to match whole words only, so `=hell` catches "hell" but not "shell". Use that for short words and profanity. The denylist is not in any repository: locally it is `~/.config/git/personal-denylist`; in CI it is the `PERSONAL_DENYLIST` repository secret (`sync.sh` sets it). Matched values are never printed.
 3. No secrets, via a pinned, checksum-verified gitleaks.
 4. In CI: no commit is authored or committed with a denylisted (personal) email.
 5. Every author and committer email is on an allowlist: `172083893+michaelportale@users.noreply.github.com`, the legacy `michaelportale@users.noreply.github.com`, `noreply@github.com` (web merges), `noreply@anthropic.com` (Claude cloud sessions) and `*[bot]@users.noreply.github.com`. Locally it checks `git var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`; in CI, every commit in the range. Add entries with `ALLOWED_COMMIT_EMAILS` (newline-separated; exact, or `*suffix`), or per repository with the `ALLOWED_COMMIT_EMAILS` Actions variable.

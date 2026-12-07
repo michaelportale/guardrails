@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Global git hook dispatcher (core.hooksPath = ~/.config/git/hooks).
 # Every hook name here is a symlink to this file. It runs the global privacy
-# checks for pre-commit, then chains the repo's own hook so nothing local is lost:
+# checks for pre-commit and commit-msg, then chains the repo's own hook so nothing local is lost:
 #   1. <git-common-dir>/hooks/<name>        (classic .git/hooks)
 #   2. <repo>/<hooks.localDir>/<name>       (if `git config hooks.localDir` is set, e.g. .githooks)
 # Bypass for one commit: PRIVACY_HOOK_SKIP=1 git commit ...   (or --no-verify, which skips everything)
@@ -20,6 +20,11 @@ if [ "$name" = "pre-commit" ] && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ]; then
     echo "  One-off bypass (be sure): PRIVACY_HOOK_SKIP=1 git commit ..." >&2
     exit 1
   fi
+fi
+
+if [ "$name" = "commit-msg" ] && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ]; then
+  guard=$(git config --global guardrails.script 2>/dev/null || echo "$HOME/Projects/guardrails/guard.sh")
+  if [ -f "$guard" ] && ! (cd "$top" && bash "$guard" msg "$1"); then exit 1; fi
 fi
 
 # Chain the repo's own hooks.

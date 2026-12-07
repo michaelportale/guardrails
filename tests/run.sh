@@ -66,6 +66,37 @@ expect 1 "denylist hit is blocked (range)" env PERSONAL_DENYLIST=zebrafixture ba
 output_lacks "zebrafixture"
 expect 1 "REQUIRE_DENYLIST fails without a denylist" env REQUIRE_DENYLIST=1 bash -c "cd '$repo' && bash '$guard' range '' HEAD"
 
+echo "# commit messages and whole-word terms"
+msgfile="$tmp/msg"
+msg() { printf '%s\n' "$@" > "$msgfile"; env PERSONAL_DENYLIST=$'zebrafixture\n=hell' bash "$guard" msg "$msgfile"; }
+expect 0 "clean message passes" msg "Add the parser" "" "Body text."
+expect 1 "denylist term in subject is blocked" msg "Fix ZebraFixture's trade bug"
+output_lacks "ebrafixture"
+expect 1 "denylist term in body is blocked" msg "Fix trade bug" "" "Reported by zebrafixture."
+expect 1 "whole-word term is blocked" msg "what the hell happened"
+expect 0 "whole-word term does not match inside a word" msg "Fix the shell script"
+expect 0 "comment lines are ignored" msg "Fix trade bug" "# zebrafixture"
+expect 0 "text below the scissors line is ignored" msg "Fix trade bug" "# ------------------------ >8 ------------------------" "+zebrafixture"
+expect 0 "no denylist: message passes" bash "$guard" msg "$msgfile"
+expect 1 "no denylist with REQUIRE_DENYLIST fails" env REQUIRE_DENYLIST=1 bash "$guard" msg "$msgfile"
+new_repo; echo a > "$repo/a"; git -C "$repo" add a; git -C "$repo" commit -qm "what the hell"
+hell_hash=$(git -C "$repo" log -1 --format=%h)
+echo b > "$repo/b"; git -C "$repo" add b; git -C "$repo" commit -qm "fine" -m "but zebrafixture said so"
+zebra_hash=$(git -C "$repo" log -1 --format=%h)
+expect 1 "denylisted messages are blocked (range)" env PERSONAL_DENYLIST=$'zebrafixture\n=hell' bash -c "cd '$repo' && bash '$guard' range '' HEAD"
+output_has "$hell_hash"; output_has "$zebra_hash"; output_lacks "ebrafixture"
+expect 0 "whole-word term in a file does not match inside a word (staged)" env PERSONAL_DENYLIST='=hell' bash -c "cd '$repo' && printf 'shell\n' > s && git add s && bash '$guard' staged"
+expect 1 "whole-word term in a file is blocked (staged)" env PERSONAL_DENYLIST='=hell' bash -c "cd '$repo' && printf 'oh hell\n' > t && git add t && bash '$guard' staged"
+
+echo "# commit-msg through the dispatch hook"
+hooks="$tmp/hooks"; mkdir -p "$hooks"; cp "$root/local/git-hooks/_dispatch" "$hooks/_dispatch"
+ln -s _dispatch "$hooks/commit-msg"; ln -s _dispatch "$hooks/pre-commit"
+new_repo; git -C "$repo" config core.hooksPath "$hooks"; git config --global guardrails.script "$guard"
+echo c > "$repo/c"; git -C "$repo" add c
+expect 1 "hook refuses a denylisted message" env PERSONAL_DENYLIST=zebrafixture git -C "$repo" commit -qm "zebrafixture fix"
+expect 0 "hook accepts a clean message" env PERSONAL_DENYLIST=zebrafixture git -C "$repo" commit -qm "Clean fix"
+git config --global --unset guardrails.script
+
 echo "# commit identity allowlist"
 new_repo; stage a.txt "a"
 git -C "$repo" config user.email maintainer@users.noreply.github.com
