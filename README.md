@@ -10,9 +10,24 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 ## What it checks
 
 1. Agent rule files and working notes are never committed (plans, specs, handoffs, ideation, reviews, agent tool state). One root `AGENTS.md` is allowed, capped at 40 lines.
-2. Terms from a personal denylist never appear in added lines. The denylist is not in any repository: locally it is `~/.config/git/personal-denylist`; in CI it is the `PERSONAL_DENYLIST` repository secret (`sync.sh` sets it). Matched values are never printed.
+2. Terms from a personal denylist never appear in added lines or commit messages (locally via the `commit-msg` hook, `guard.sh msg`; in CI via every commit in the range). A term matches anywhere, case-insensitive; prefix it with `=` to match whole words only, so `=hell` catches "hell" but not "shell". Use that for short words and profanity. The denylist is not in any repository: locally it is `~/.config/git/personal-denylist`; in CI it is the `PERSONAL_DENYLIST` repository secret (`sync.sh` sets it). Matched values are never printed.
 3. No secrets, via a pinned, checksum-verified gitleaks.
 4. In CI: no commit is authored or committed with a denylisted (personal) email.
+5. Every author and committer email is on an allowlist: `172083893+michaelportale@users.noreply.github.com`, the legacy `michaelportale@users.noreply.github.com`, `noreply@github.com` (web merges), `noreply@anthropic.com` (Claude cloud sessions) and `*[bot]@users.noreply.github.com`. Locally it checks `git var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`; in CI, every commit in the range. Add entries with `ALLOWED_COMMIT_EMAILS` (newline-separated; exact, or `*suffix`), or per repository with the `ALLOWED_COMMIT_EMAILS` Actions variable.
+
+## CI range
+
+`guard.sh ci-range` works out what CI checks. Pull requests check base..head. Pushes check before..after. A new branch checks what it adds over the default branch. A first push or force-push to the default branch checks all of it, rather than skipping.
+
+## Local half (`local/`)
+
+- `local/git-hooks/_dispatch`: the global hook dispatcher (`core.hooksPath`). It runs `guard.sh staged` on pre-commit and chains each repository's own hooks.
+- `local/claude/block-bypass.sh`: a Claude Code `PreToolUse` hook for Bash. It refuses `git commit --no-verify`/`-n`, `PRIVACY_HOOK_SKIP=1`, setting `core.hooksPath` or `user.email`, force-pushing to main or master, and Bash commands that read the personal denylist or a `.env` file (the `permissions.deny` Read rules only cover the Read tool). It is a speed bump, not a sandbox.
+- `local/install.sh`: installs all of the above, plus a pinned gitleaks and `permissions.deny` rules for the denylist and `.env*` in `~/.claude/settings.json`. It is idempotent and merges without removing anything. Run it from the checkout you keep on main, because the hook links point into it. `--check` reports what is missing; `--diff` shows the settings change.
+
+## Tests
+
+`bash tests/run.sh` builds throwaway repositories with a fake `HOME` and a fake denylist term, and covers every check, `ci-range`, `block-bypass.sh` and `install.sh`, then runs shellcheck. `.github/workflows/self-test.yml` runs it on every push and pull request.
 
 ## Limits
 

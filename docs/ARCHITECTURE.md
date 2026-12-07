@@ -6,17 +6,24 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 ## Components
 | Path | Role |
 |---|---|
-| `guard.sh` | The check. `staged` mode inspects the index (local pre-commit); `range <base> <head>` inspects every commit in a range (CI). |
+| `guard.sh` | The check. `staged` mode inspects the index (local pre-commit); `range <base> <head>` inspects every commit in a range (CI); `ci-range` computes that range from the workflow event. |
 | `template/.github/workflows/guardrails.yml` | Workflow copied into each repository: installs a pinned, checksum-verified gitleaks, works out the commit range, runs `guard.sh range`. |
 | `sync.sh` | Copies `guard.sh` and the workflow into each repository in `targets.txt`, sets the `PERSONAL_DENYLIST` secret, and opens a PR. |
 | `targets.txt` | Repositories that receive the check. |
+| `local/git-hooks/_dispatch` | Versioned copy of the global hook dispatcher. |
+| `local/claude/block-bypass.sh` | Claude Code PreToolUse hook that refuses hook bypasses, identity changes, force-pushes to main, and Bash reads of the denylist or `.env` files. |
+| `local/install.sh` | Idempotent installer for the local half (gitleaks, hook links, git config, Claude hook and settings). |
+| `tests/run.sh` | End-to-end tests in throwaway repositories, plus shellcheck. Run by `.github/workflows/self-test.yml`. |
 
 ## Data flow
-- Local: `~/.config/git/hooks/_dispatch` (global `core.hooksPath`) runs `guard.sh staged` via `git config --global guardrails.script`, then chains each repository's own hooks.
-- CI: each repository runs its vendored copy on push and pull request. Fork PRs get no secrets, so the denylist step is skipped for them.
+- Local: `~/.config/git/hooks/_dispatch` (global `core.hooksPath`) runs `guard.sh staged` on pre-commit and `guard.sh msg` on commit-msg via `git config --global guardrails.script`, then chains each repository's own hooks.
+- CI: each repository runs its vendored copy on push and pull request. `guard.sh ci-range` picks the range; a first push or force-push to the default branch checks its whole history. Fork PRs get no secrets, so the denylist step is skipped for them.
+- Identity: commit emails must be on the allowlist in `guard.sh`, in both modes. The denylist identity check still runs as well.
+- Claude Code: `~/.claude/hooks/block-bypass.sh` (installed by `local/install.sh`) refuses Bash commands that would skip or detach the hook, change `user.email`, or force-push to main.
 - The denylist never lives in a repository: locally `~/.config/git/personal-denylist`, in CI the `PERSONAL_DENYLIST` secret. Matched values are never printed.
 
 ## Constraints
 - Private repository; repositories receive copies, not a shared workflow (a private repo cannot share workflows with the BetItApp organization).
 - On GitHub Free, private repositories cannot require a passing check, so failures there are signals, not blocks.
-- Changing `guard.sh` affects every repository: test both modes in a scratch repository, then run `./sync.sh`.
+- Changing `guard.sh` affects every repository: run `tests/run.sh`, then `./sync.sh`.
+- `guard.sh` runs under macOS bash 3.2 locally and bash 5 in CI.

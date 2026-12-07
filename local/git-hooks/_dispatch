@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Global git hook dispatcher (core.hooksPath = ~/.config/git/hooks).
+# Every hook name here is a symlink to this file. It runs the global privacy
+# checks for pre-commit and commit-msg, then chains the repo's own hook so nothing local is lost:
+#   1. <git-common-dir>/hooks/<name>        (classic .git/hooks)
+#   2. <repo>/<hooks.localDir>/<name>       (if `git config hooks.localDir` is set, e.g. .githooks)
+# Bypass for one commit: PRIVACY_HOOK_SKIP=1 git commit ...   (or --no-verify, which skips everything)
+set -u
+name=$(basename "$0")
+top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+
+if [ "$name" = "pre-commit" ] && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ]; then
+  # All checks live in guardrails/guard.sh (same script CI runs). Override with: git config --global guardrails.script <path>
+  guard=$(git config --global guardrails.script 2>/dev/null || echo "$HOME/Projects/guardrails/guard.sh")
+  if [ ! -f "$guard" ]; then
+    printf '\033[31m%s\033[0m\n' "Blocked: guard script not found at $guard (clone michaelportale/guardrails or set guardrails.script)." >&2
+    exit 1
+  fi
+  if ! (cd "$top" && bash "$guard" staged); then
+    echo "  One-off bypass (be sure): PRIVACY_HOOK_SKIP=1 git commit ..." >&2
+    exit 1
+  fi
+fi
+
+if [ "$name" = "commit-msg" ] && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ]; then
+  guard=$(git config --global guardrails.script 2>/dev/null || echo "$HOME/Projects/guardrails/guard.sh")
+  if [ -f "$guard" ] && ! (cd "$top" && bash "$guard" msg "$1"); then exit 1; fi
+fi
+
+# Chain the repo's own hooks.
+common=$(git rev-parse --git-common-dir 2>/dev/null)
+local_dir=$(git config --get hooks.localDir 2>/dev/null || true)
+for h in "${common:+$common/hooks/$name}" "${local_dir:+$top/$local_dir/$name}"; do
+  if [ -n "$h" ] && [ -x "$h" ] && [ "$(cd "$(dirname "$h")" && pwd -P)" != "$(cd "$(dirname "$0")" && pwd -P)" ]; then
+    if [ -t 0 ] || [ "$name" = "pre-commit" ] || [ "$name" = "commit-msg" ] || [ "$name" = "prepare-commit-msg" ] || [ "$name" = "post-checkout" ] || [ "$name" = "post-merge" ] || [ "$name" = "post-commit" ]; then
+      "$h" "$@" || exit $?
+    else
+      # Hooks that read stdin (pre-push, post-rewrite, reference-transaction...): pass it through.
+      exec "$h" "$@"
+    fi
+  fi
+done
+exit 0
