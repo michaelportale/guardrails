@@ -5,3 +5,5 @@
 - Never print denylist values; report only file names or commit hashes.
 - Keep gitleaks pinned to an exact version with a verified checksum.
 - Test any change to `guard.sh` against both modes in a scratch repository before pushing: a broken check breaks CI in every repository at once.
+- Run `bash tests/run.sh` (tests plus shellcheck) before every commit; add a case for every new check. Tests must never read the real denylist.
+- `guard.sh` must run on macOS bash 3.2.
