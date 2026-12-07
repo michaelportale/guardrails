@@ -3,6 +3,7 @@
 #
 #   guard.sh staged                 check what is staged (local pre-commit hook)
 #   guard.sh range <base> <head>    check every commit in base..head (CI); base may be "" for "all of head"
+#   guard.sh ci-range               print base=/head=/skip= for the CI workflow (reads the env vars below)
 #
 # Checks
 #   1. Agent rule files and working notes (plans, specs, handoffs...) are never committed.
@@ -11,6 +12,8 @@
 #      Terms come from $PERSONAL_DENYLIST (newline-separated) or ~/.config/git/personal-denylist.
 #   3. gitleaks finds no secrets.
 #   4. (range mode) No commit author/committer email is on the denylist.
+#   5. Every author/committer email is on the allowlist (staged: `git var`; range: every commit).
+#      Entries are exact or "*suffix", case-insensitive. Extend with $ALLOWED_COMMIT_EMAILS (newline-separated).
 #
 # Set REQUIRE_DENYLIST=1 to fail when no denylist is available (CI does this).
 set -uo pipefail
@@ -19,6 +22,33 @@ mode=${1:-}; base=${2:-}; head=${3:-HEAD}
 fail=0
 red() { printf '\033[31m%s\033[0m\n' "$*" >&2; }
 indent() { sed 's/^/  /' >&2; }
+
+# ci-range: work out the commit range for the CI workflow. Env: EVENT PR_BASE PR_HEAD BEFORE AFTER DEFAULT REF_NAME.
+# Prints base=<sha or empty> and head=<sha>, or skip=true. An empty base means "check all of head".
+if [ "$mode" = ci-range ]; then
+  zero=0000000000000000000000000000000000000000
+  if [ "${EVENT:-}" = pull_request ]; then
+    base=${PR_BASE:-}; head=${PR_HEAD:-}
+    if [ -n "$base" ] && [ "$base" = "$head" ]; then echo "skip=true"; echo "No new commits to check." >&2; exit 0; fi
+  else
+    head=${AFTER:-}; base=${BEFORE:-}
+    if [ -n "$base" ] && [ "$base" = "$head" ]; then echo "skip=true"; echo "No new commits to check." >&2; exit 0; fi
+    if [ -z "$base" ] || [ "$base" = "$zero" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+      # New branch or rewritten history: check what it adds over the default branch.
+      base=$(git merge-base "origin/${DEFAULT:-main}" "$head" 2>/dev/null || true)
+      if [ -n "$base" ] && [ "$base" = "$head" ]; then
+        if [ "${REF_NAME:-}" = "${DEFAULT:-}" ]; then
+          base=""   # first push or force-push to the default branch: check all of it
+        else
+          echo "skip=true"; echo "No new commits to check." >&2; exit 0
+        fi
+      fi
+    fi
+  fi
+  echo "base=$base"; echo "head=$head"
+  echo "Checking ${base:-<root>}..$head" >&2
+  exit 0
+fi
 
 case "$mode" in
   staged)
@@ -32,7 +62,7 @@ case "$mode" in
     added_lines()   { git log -p -U0 --no-color --format= --diff-filter=ACMR "$rev"; }
     agents_md()     { git show "$head:AGENTS.md" 2>/dev/null; }
     ;;
-  *) echo "usage: guard.sh staged | guard.sh range <base> <head>" >&2; exit 2 ;;
+  *) echo "usage: guard.sh staged | guard.sh range <base> <head> | guard.sh ci-range" >&2; exit 2 ;;
 esac
 
 # 1) Agent files and working notes.
@@ -45,7 +75,7 @@ if [ -n "$agent_hits" ]; then
   fail=1
 fi
 max=${AGENTS_MD_MAX_LINES:-40}
-if changed_files | grep -qx 'AGENTS.md'; then
+if grep -qx 'AGENTS.md' <<<"$(changed_files)"; then
   n=$(agents_md | wc -l | tr -d ' ')
   if [ "$n" -gt "$max" ]; then
     red "Blocked: AGENTS.md is $n lines (max $max). Rules only; plans and notes go in .work/."
@@ -79,6 +109,52 @@ if [ -s "$terms" ]; then
   fi
 elif [ "${REQUIRE_DENYLIST:-0}" = 1 ]; then
   red "Blocked: no personal denylist available (set the PERSONAL_DENYLIST secret)."
+  fail=1
+fi
+
+# 5) Commit identity allowlist. These addresses are public in every commit, so they live here.
+fix_email=172083893+michaelportale@users.noreply.github.com
+allowed="$fix_email
+michaelportale@users.noreply.github.com
+noreply@github.com
+noreply@anthropic.com
+*[bot]@users.noreply.github.com
+${ALLOWED_COMMIT_EMAILS:-}"
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+email_allowed() {
+  local e p suffix
+  e=$(lower "$1")
+  [ -n "$e" ] || return 1
+  while IFS= read -r p; do
+    p=$(lower "$(printf '%s' "$p" | tr -d '[:space:]')")
+    [ -n "$p" ] || continue
+    case "$p" in
+      \**) suffix=${p#\*}; [ "${e%"$suffix"}" != "$e" ] && return 0 ;;  # literal suffix, no globbing
+      *) [ "$e" = "$p" ] && return 0 ;;
+    esac
+  done <<EOF_ALLOWED
+$allowed
+EOF_ALLOWED
+  return 1
+}
+if [ "$mode" = staged ]; then
+  ids=""
+  for v in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+    e=$(git var "$v" 2>/dev/null | sed -n 's/.*<\([^>]*\)>.*/\1/p')
+    ids="$ids${ids:+
+}staged ${e:-<none>}"
+  done
+else
+  ids=$(git log --format='%h %ae%n%h %ce' "$rev")
+fi
+bad_ids=$(printf '%s\n' "$ids" | sort -u | while read -r h e; do
+  [ -n "$h" ] || continue
+  email_allowed "${e#<none>}" || echo "$h ${e}"
+done)
+if [ -n "$bad_ids" ]; then
+  red "Blocked: commit identity not on the allowlist (author/committer email):"
+  printf '%s\n' "$bad_ids" | indent
+  echo "  Fix: git config user.email $fix_email" >&2
   fail=1
 fi
 
