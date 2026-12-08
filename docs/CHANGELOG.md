@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-07 — actions/checkout v4.2.2 → v7.0.1
+- Why: three major versions behind (found by agent-skills' monthly pin report). Still pinned by commit SHA.
+- Checked the breaking changes: v5 runs on Node 24 (needs runner ≥ 2.327.1; hosted runners have it), v6 keeps the persisted token in a separate file instead of `.git/config`, v7 refuses fork-PR checkout under `pull_request_target`/`workflow_run`. None affects these workflows: they use `pull_request`/`push` and only read history with `fetch-depth: 0`.
+- `template/.github/workflows/guardrails.yml` and `.github/workflows/self-test.yml`; reaches each repo through `sync.sh`.
+
 ## 2026-12-07 — Local hooks refuse to commit without a denylist
 - Why: on a new or rebuilt machine the denylist file is absent, and `guard.sh` then skips the denylist check without a word; only CI enforced it.
 - `local/git-hooks/_dispatch`: pre-commit and commit-msg block when there is no denylist file with at least one term and no `PERSONAL_DENYLIST`. The one-off bypass variable still works. `guard.sh` is unchanged, so CI and cloud behaviour are the same.
