@@ -4,7 +4,9 @@ Newest first.
 
 ## 2026-12-18 - Commit shared Claude files; block only personal and machine state
 - Why: `CLAUDE.md` and the project `.claude/` folder (settings, hooks, commands, skills) are the documented shared Claude Code files, and plans meant for the next session or another agent need to be committed somewhere. The old rule blocked all of them.
-- `guard.sh`: an allow list (`CLAUDE.md` and `AGENTS.md` anywhere, `GEMINI.md`, `.github/copilot-instructions.md`, `PRD.md`, repo-root `.claude/`, `.cursor/rules/`, `.agents/skills/`, `docs/plans/`) and a personal list that always wins (`CLAUDE.local.md`, `.claude/settings.local.json`, `.claude/launch.json`, `.claude/worktrees/`, nested `.claude/`, `.work/`). Dropped the `*handoff*.md`/`HANDOFF*.md` name rules: blocking is by folder. Other tools' state and the scrap `docs/` folders stay blocked.
+- `guard.sh`: an allow list (`CLAUDE.md` and `AGENTS.md` anywhere, `GEMINI.md`, `.github/copilot-instructions.md`, `PRD.md`, repo-root `.claude/`, `.cursor/rules/`, `.agents/skills/`, `docs/plans/`) and a personal list that always wins (`CLAUDE.local.md`, `.claude/settings.local.json`, `.claude/launch.json`, `.claude/worktrees/`, nested `.claude/`, `.work/`). Dropped the `*handoff*.md`/`HANDOFF*.md` name rules: blocking is by folder. Scrap `docs/` folders stay blocked.
+- Tool folders judged by contents, root only: allowed `.codex/config.toml`, `.serena/project.yml` and `.serena/.gitignore`, and the Impeccable files its own docs say to commit (`config.json`, `design.json`, `surfaces/`, `live/config.json`, `critique/ignore.md`). Their caches, local config and run output stay blocked, as do `.superpowers/`, `.taste-skill/` and `.playwright-cli/` (all run state).
+- `.gitignore`: `docs/plans/` and `docs/adr/` are no longer ignored.
 - `tests/run.sh`: every allowed and blocked path in both staged and range mode, plus a case where the personal list wins inside `.claude/`.
 - Companion change in agent-skills: AGENTS.md template folder convention (`.work/` scrap, `docs/` real docs, `docs/plans/` dated plans) and the global git ignore.
 

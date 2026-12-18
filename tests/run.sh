@@ -65,13 +65,21 @@ for p in CLAUDE.md app/CLAUDE.md .claude/CLAUDE.md .claude/settings.json .claude
          .claude/skills/demo/SKILL.md .claude/agents/reviewer.md app/AGENTS.md GEMINI.md \
          .github/copilot-instructions.md PRD.md .mcp.json .cursor/rules/style.mdc .agents/skills/demo/SKILL.md \
          docs/plans/2026-12-18-topic.md docs/plans/2026-12-18-handoff.md HANDOFF.md notes/handoff-notes.md \
-         docs/adr/0001-record.md; do
+         docs/adr/0001-record.md .codex/config.toml .serena/project.yml .serena/.gitignore \
+         .impeccable/config.json .impeccable/design.json .impeccable/surfaces/dashboard.md \
+         .impeccable/live/config.json .impeccable/critique/ignore.md; do
   path_case 0 "$p"
 done
 for p in CLAUDE.local.md app/CLAUDE.local.md .claude/settings.local.json .claude/worktrees/wt/README \
          .claude/launch.json app/.claude/settings.json .claude/skills/demo/.claude/settings.json \
-         .work/plan.md app/.work/notes.md .codex/config.toml .serena/project.yml .superpowers/state.json \
-         .impeccable/state.json .taste-skill/state.json .playwright-cli/state.json .cursor/mcp.json \
+         .work/plan.md app/.work/notes.md .codex/auth.json .codex/sessions/run.jsonl app/.codex/config.toml \
+         .serena/project.local.yml .serena/cache/index.pkl .serena/memories/notes.md app/.serena/project.yml \
+         .impeccable/config.local.json .impeccable/hook.cache.json .impeccable/review/desktop.png \
+         .impeccable/questions/roll.json .impeccable/mocks/decision/canon.html .impeccable/references/ref.webp \
+         .impeccable/live/state.json .impeccable/critique/snapshot.json app/.impeccable/config.json \
+         .impeccable/surfaces/.impeccable/config.json .claude/skills/demo/.codex/config.toml \
+         .superpowers/sdd/run/state.md .taste-skill/direction.json .taste-skill/inspect/report.json \
+         .playwright-cli/state.json .cursor/mcp.json \
          app/.cursor/rules/style.mdc .agents/state.json app/.agents/skills/demo/SKILL.md .cursorrules \
          .windsurfrules NEXT_STEPS.md STABILIZATION_CHECKPOINT.md docs/superpowers/plans/x.md docs/specs/x.md \
          docs/ideation/x.md docs/reviews/x.md docs/handoffs/x.md docs/notes/x.md docs/scratch/x.md docs/drafts/x.md; do

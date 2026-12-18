@@ -8,8 +8,9 @@
 #
 # Checks
 #   1. Personal agent files, agent tool state and scrap notes are never committed.
-#      Shared agent files are allowed (CLAUDE.md, AGENTS.md, GEMINI.md, the repo-root .claude/,
-#      .cursor/rules/, .agents/skills/, docs/plans/); the root AGENTS.md is capped at AGENTS_MD_MAX_LINES (40).
+#      Shared agent files are allowed (CLAUDE.md, AGENTS.md, GEMINI.md, docs/plans/ and, at the repo root,
+#      .claude/, .cursor/rules/, .agents/skills/, .codex/config.toml, .serena/project.yml and Impeccable's
+#      shared config); the root AGENTS.md is capped at AGENTS_MD_MAX_LINES (40).
 #   2. Personal denylist terms never appear in added lines or commit messages (values are never printed).
 #      Terms come from $PERSONAL_DENYLIST (newline-separated) or ~/.config/git/personal-denylist.
 #      A term matches anywhere, case-insensitive; prefix it with "=" to match whole words only
@@ -107,8 +108,10 @@ esac
 # 1) Agent files and working notes. A path is blocked if it matches agent_re and not allow_re,
 #    or if it matches always_re (personal or machine state, which wins over allow_re).
 agent_re='(^|/)(\.cursorrules|\.windsurfrules|NEXT_STEPS\.md|STABILIZATION_CHECKPOINT\.md)$|(^|/)\.(claude|codex|cursor|serena|impeccable|superpowers|agents|taste-skill|playwright-cli)/|(^|/)docs/(superpowers|specs?|ideation|reviews?|handoffs?|notes|scratch|drafts)/'
-allow_re='^\.claude/|^\.cursor/rules/|^\.agents/skills/'
-always_re='(^|/)CLAUDE\.local\.md$|^\.claude/(settings\.local\.json$|launch\.json$|worktrees/)|./\.claude/|(^|/)\.work/'
+# Tool folders are judged by contents: config a teammate's tool reads is allowed at the repo root,
+# anything a tool generates per run (cache, sessions, screenshots) stays blocked.
+allow_re='^\.claude/|^\.cursor/rules/|^\.agents/skills/|^\.codex/config\.toml$|^\.serena/(project\.yml|\.gitignore)$|^\.impeccable/(config\.json$|design\.json$|surfaces/|live/config\.json$|critique/ignore\.md$)'
+always_re='(^|/)CLAUDE\.local\.md$|^\.claude/(settings\.local\.json$|launch\.json$|worktrees/)|./\.(claude|codex|cursor|serena|impeccable|superpowers|agents|taste-skill|playwright-cli)/|(^|/)\.work/'
 agent_hits=$({ changed_files | grep -E "$agent_re" | grep -vE "$allow_re"; changed_files | grep -E "$always_re"; } | sort -u)
 if [ -n "$agent_hits" ]; then
   red "Blocked: personal agent files, agent tool state or scrap notes (keep them local, in .work/):"

@@ -1,3 +1,5 @@
 docs/*
 !docs/ARCHITECTURE.md
 !docs/CHANGELOG.md
+!docs/plans/
+!docs/adr/
