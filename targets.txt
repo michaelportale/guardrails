@@ -2,7 +2,7 @@
 michaelportale/LocalFlow
 BetItApp/Betit-Cross-Platform
 michaelportale/dynasty-gm
-michaelportale/gym-next
+michaelportale/mvpGym
 michaelportale/reel-inbox
 michaelportale/whoop-dashboard
 michaelportale/local-model-lab
