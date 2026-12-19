@@ -45,16 +45,49 @@ range_all() { (cd "$repo" && bash "$guard" range "" HEAD); }
 echo "# guard.sh staged"
 new_repo; stage notes.txt "hello"
 expect 0 "clean change passes" staged
-new_repo; stage CLAUDE.md "rules"
-expect 1 "agent file CLAUDE.md is blocked" staged
-new_repo; stage .claude/settings.json "{}"
-expect 1 "agent state .claude/ is blocked" staged
-new_repo; stage sub/AGENTS.md "rules"
-expect 1 "nested AGENTS.md is blocked" staged
 new_repo; stage AGENTS.md "$(seq 1 40)"
 expect 0 "root AGENTS.md of 40 lines passes" staged
 new_repo; stage AGENTS.md "$(seq 1 41)"
 expect 1 "root AGENTS.md of 41 lines is blocked" staged
+
+echo "# agent files: shared ones allowed, personal ones and scrap blocked (staged and range)"
+# path_case <0|1> <path>: one file in a fresh repo, checked staged, then committed and checked as a range.
+path_case() {
+  local want=$1 path=$2 what=blocked
+  [ "$want" = 0 ] && what=allowed
+  new_repo; stage "$path" "x"
+  expect "$want" "$what: $path (staged)" staged
+  git -C "$repo" commit -qm "add $path"
+  expect "$want" "$what: $path (range)" range_all
+}
+for p in CLAUDE.md app/CLAUDE.md .claude/CLAUDE.md .claude/settings.json .claude/hooks/check.sh \
+         .claude/commands/review.md .claude/commands/handoff.md .claude/rules/style.md \
+         .claude/skills/demo/SKILL.md .claude/agents/reviewer.md app/AGENTS.md GEMINI.md \
+         .github/copilot-instructions.md PRD.md .mcp.json .cursor/rules/style.mdc .agents/skills/demo/SKILL.md \
+         docs/plans/2026-12-18-topic.md docs/plans/2026-12-18-handoff.md HANDOFF.md notes/handoff-notes.md \
+         docs/adr/0001-record.md .codex/config.toml .serena/project.yml .serena/.gitignore \
+         .impeccable/config.json .impeccable/design.json .impeccable/surfaces/dashboard.md \
+         .impeccable/live/config.json .impeccable/critique/ignore.md; do
+  path_case 0 "$p"
+done
+for p in CLAUDE.local.md app/CLAUDE.local.md .claude/settings.local.json .claude/worktrees/wt/README \
+         .claude/launch.json app/.claude/settings.json .claude/skills/demo/.claude/settings.json \
+         .work/plan.md app/.work/notes.md .codex/auth.json .codex/sessions/run.jsonl app/.codex/config.toml \
+         .serena/project.local.yml .serena/cache/index.pkl .serena/memories/notes.md app/.serena/project.yml \
+         .impeccable/config.local.json .impeccable/hook.cache.json .impeccable/review/desktop.png \
+         .impeccable/questions/roll.json .impeccable/mocks/decision/canon.html .impeccable/references/ref.webp \
+         .impeccable/live/state.json .impeccable/critique/snapshot.json app/.impeccable/config.json \
+         .impeccable/surfaces/.impeccable/config.json .claude/skills/demo/.codex/config.toml \
+         .superpowers/sdd/run/state.md .taste-skill/direction.json .taste-skill/inspect/report.json \
+         .playwright-cli/state.json .cursor/mcp.json \
+         app/.cursor/rules/style.mdc .agents/state.json app/.agents/skills/demo/SKILL.md .cursorrules \
+         .windsurfrules NEXT_STEPS.md STABILIZATION_CHECKPOINT.md docs/superpowers/plans/x.md docs/specs/x.md \
+         docs/ideation/x.md docs/reviews/x.md docs/handoffs/x.md docs/notes/x.md docs/scratch/x.md docs/drafts/x.md; do
+  path_case 1 "$p"
+done
+new_repo; stage .claude/settings.json "{}"; stage .claude/settings.local.json "{}"
+expect 1 "blocked list wins inside an allowed folder" staged
+output_has ".claude/settings.local.json"; output_lacks ".claude/settings.json"
 
 echo "# personal denylist (fake term only)"
 new_repo; stage doc.txt "contact zebrafixture today"
