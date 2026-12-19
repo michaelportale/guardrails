@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-12-19 - Fork pull requests run without the denylist, with a notice
+- Why: a pull request from a fork gets no secrets, so the denylist is empty. The template already set `REQUIRE_DENYLIST=0` for forks inline, but nothing said the denylist was skipped and nothing tested the condition.
+- `guard.sh ci-range`: also prints `fork=true|false`, from `EVENT`, `HEAD_REPO` and `BASE_REPO`. A pull request whose head repository differs from the base (or was deleted) is a fork. The range logic is unchanged.
+- Template workflow: passes `HEAD_REPO`/`BASE_REPO` to ci-range. For a fork, the guard step gets no `PERSONAL_DENYLIST`, `REQUIRE_DENYLIST=0` and prints a `::notice` that the denylist was skipped. Same-repository pull requests and pushes keep `REQUIRE_DENYLIST=1`. The denylist still runs on the push after merge.
+- `tests/run.sh`: ci-range fork detection (fork, deleted fork, same repo, push), the template wiring, and the job outcome for a fork PR (passes, notice) and a same-repo PR or push (needs the denylist, still catches a term).
+- Not yet synced to the target repositories.
+
 ## 2026-12-18 - Commit shared Claude files; block only personal and machine state
 - Why: `CLAUDE.md` and the project `.claude/` folder (settings, hooks, commands, skills) are the documented shared Claude Code files, and plans meant for the next session or another agent need to be committed somewhere. The old rule blocked all of them.
 - `guard.sh`: an allow list (`CLAUDE.md` and `AGENTS.md` anywhere, `GEMINI.md`, `.github/copilot-instructions.md`, `PRD.md`, repo-root `.claude/`, `.cursor/rules/`, `.agents/skills/`, `docs/plans/`) and a personal list that always wins (`CLAUDE.local.md`, `.claude/settings.local.json`, `.claude/launch.json`, `.claude/worktrees/`, nested `.claude/`, `.work/`). Dropped the `*handoff*.md`/`HANDOFF*.md` name rules: blocking is by folder. Scrap `docs/` folders stay blocked.
