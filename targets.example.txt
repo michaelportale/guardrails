@@ -1,0 +1,3 @@
+# Repos that receive the guardrails check, one owner/name per line.
+# Copy this file to targets.local.txt (git-ignored) and list your own repos there.
+example-owner/example-repo

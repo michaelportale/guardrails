@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # sync.sh: copy guard.sh + the guardrails workflow into each target repo and open a PR there.
 #
-#   ./sync.sh owner/repo [owner/repo ...]      (default: the repos in targets.txt)
+#   ./sync.sh owner/repo [owner/repo ...]      (default: the repos in targets.local.txt)
+#
+# targets.local.txt is git-ignored so repository names stay out of this public repo; copy
+# targets.example.txt to start one.
 #
 # For each repo: clones the default branch into a temp dir, copies
 #   guard.sh                                  -> .github/guardrails/guard.sh
@@ -11,7 +14,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 targets=("$@")
-if [ ${#targets[@]} -eq 0 ]; then while read -r t; do targets+=("$t"); done < <(grep -vE '^\s*(#|$)' "$here/targets.txt"); fi
+if [ ${#targets[@]} -eq 0 ]; then
+  list="$here/targets.local.txt"
+  if [ ! -f "$list" ]; then echo "No $list: copy targets.example.txt to targets.local.txt and list your repos, or pass owner/repo arguments." >&2; exit 2; fi
+  while read -r t; do targets+=("$t"); done < <(grep -vE '^\s*(#|$)' "$list")
+fi
 deny="$HOME/.config/git/personal-denylist"
 work=$(mktemp -d)
 

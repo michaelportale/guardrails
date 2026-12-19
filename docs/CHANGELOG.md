@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-19 - Sync targets live in a git-ignored file
+- Why: this repository is public, so every repository name added to `targets.txt` was published.
+- `sync.sh` reads `targets.local.txt` (git-ignored) or `owner/repo` arguments, and stops with a hint when neither is there. `targets.example.txt` shows the format. `targets.txt` is removed.
+- `docs/adr/2026-12-19-public-repo-names.md`: the names already in `targets.txt` history stay public by the owner's decision and are not an audit finding. `AGENTS.md` points to it.
+
 ## 2026-12-19 - Fork pull requests run without the denylist, with a notice
 - Why: a pull request from a fork gets no secrets, so the denylist is empty. The template already set `REQUIRE_DENYLIST=0` for forks inline, but nothing said the denylist was skipped and nothing tested the condition.
 - `guard.sh ci-range`: also prints `fork=true|false`, from `EVENT`, `HEAD_REPO` and `BASE_REPO`. A pull request whose head repository differs from the base (or was deleted) is a fork. The range logic is unchanged.

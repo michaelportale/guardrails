@@ -5,7 +5,7 @@ One set of privacy and hygiene checks (`guard.sh`), run in two places:
 - **Locally**, from the global git `pre-commit` hook, on staged changes (`guard.sh staged`). The hook finds this script through `git config --global guardrails.script`.
 - **In CI**, on every push and pull request (`guard.sh range <base> <head>`). This also covers commits made by cloud agents, which never run local hooks.
 
-This repository is the single source. `sync.sh` copies `guard.sh` and `template/.github/workflows/guardrails.yml` into each repository listed in `targets.txt` and opens a PR there. To change the check everywhere: edit `guard.sh`, test it, run `./sync.sh`.
+This repository is the single source. `sync.sh` copies `guard.sh` and `template/.github/workflows/guardrails.yml` into each repository listed in your git-ignored `targets.local.txt` (start from `targets.example.txt`) and opens a PR there. To change the check everywhere: edit `guard.sh`, test it, run `./sync.sh`.
 
 ## What it checks
 
