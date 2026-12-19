@@ -196,6 +196,43 @@ expect 0 "pull request" ci EVENT=pull_request PR_BASE="$C" PR_HEAD="$D" DEFAULT=
 output_has "base=$C"; output_has "head=$D"
 expect 0 "first push range is clean in guard" bash -c "cd '$repo' && bash '$guard' range '' '$C'"
 
+echo "# fork pull requests: no denylist, with a notice; same-repo pull requests and pushes require it"
+expect 0 "fork pull request is flagged" ci EVENT=pull_request PR_BASE="$C" PR_HEAD="$D" DEFAULT=main HEAD_REPO=someone/fork BASE_REPO=owner/repo
+output_has "fork=true"; output_has "the personal denylist will be skipped"
+expect 0 "pull request from a deleted fork is flagged" ci EVENT=pull_request PR_BASE="$C" PR_HEAD="$D" DEFAULT=main HEAD_REPO= BASE_REPO=owner/repo
+output_has "fork=true"
+expect 0 "same-repo pull request is not a fork" ci EVENT=pull_request PR_BASE="$C" PR_HEAD="$D" DEFAULT=main HEAD_REPO=owner/repo BASE_REPO=owner/repo
+output_has "fork=false"; output_lacks "denylist will be skipped"
+expect 0 "push is not a fork" ci EVENT=push BEFORE="$B" AFTER="$C" DEFAULT=main REF_NAME=main BASE_REPO=owner/repo
+output_has "fork=false"
+# ci_job <head_repo> <event>: the template's two steps in miniature, with the secret set to a fake term.
+# Its env mapping must match the template's, which the checks below assert.
+ci_job() {
+  local out fork require list
+  out=$(cd "$repo" && env EVENT="$2" PR_BASE="$C" PR_HEAD="$D" BEFORE="$C" AFTER="$D" DEFAULT=main REF_NAME=feature \
+        HEAD_REPO="$1" BASE_REPO=owner/repo bash "$guard" ci-range 2>/dev/null)
+  fork=$(printf '%s\n' "$out" | sed -n 's/^fork=//p')
+  if [ "$fork" = true ]; then require=0; list=""; echo "::notice title=guardrails::Personal denylist skipped"; else require=1; list=zebrafixture; fi
+  (cd "$repo" && env PERSONAL_DENYLIST="$list" REQUIRE_DENYLIST="$require" bash "$guard" range "$C" "$D")
+}
+tpl="$root/template/.github/workflows/guardrails.yml"
+# shellcheck disable=SC2016 # the literal ${{ }} is the expected template text
+expect 0 "template passes HEAD_REPO and BASE_REPO to ci-range" grep -qF 'HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}' "$tpl"
+expect 0 "template drops the denylist only for forks" grep -qF "PERSONAL_DENYLIST: \${{ steps.range.outputs.fork != 'true' && secrets.PERSONAL_DENYLIST || '' }}" "$tpl"
+expect 0 "template requires the denylist except for forks" grep -qF "REQUIRE_DENYLIST: \${{ steps.range.outputs.fork == 'true' && '0' || '1' }}" "$tpl"
+expect 0 "template prints the fork notice" grep -qF '::notice title=guardrails::Personal denylist skipped' "$tpl"
+expect 0 "fork pull request passes without the denylist" ci_job someone/fork pull_request
+output_has "::notice title=guardrails::Personal denylist skipped"
+expect 0 "same-repo pull request passes with the denylist" ci_job owner/repo pull_request
+output_lacks "Personal denylist skipped"
+expect 1 "same-repo pull request fails when the secret is missing" env PERSONAL_DENYLIST= REQUIRE_DENYLIST=1 bash -c "cd '$repo' && bash '$guard' range '$C' '$D'"
+output_has "no personal denylist available"
+printf 'zebrafixture\n' > "$repo/z"; git -C "$repo" add z; git -C "$repo" commit -qm z
+D=$(git -C "$repo" rev-parse HEAD)
+expect 1 "same-repo pull request still catches a denylist term" ci_job owner/repo pull_request
+output_lacks "zebrafixture"
+expect 1 "push still catches a denylist term" ci_job "" push
+
 echo "# block-bypass.sh"
 git -C "$repo" switch -q main
 hook() { printf '{"tool_input":{"command":%s},"cwd":"%s"}' "$(jq -Rn --arg c "$1" '$c')" "$repo" | bash "$bypass"; }
