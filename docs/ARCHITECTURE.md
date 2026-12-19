@@ -8,8 +8,8 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 |---|---|
 | `guard.sh` | The check. `staged` mode inspects the index (local pre-commit); `range <base> <head>` inspects every commit in a range (CI); `ci-range` computes that range from the workflow event. |
 | `template/.github/workflows/guardrails.yml` | Workflow copied into each repository: installs a pinned, checksum-verified gitleaks, works out the commit range, runs `guard.sh range`. |
-| `sync.sh` | Copies `guard.sh` and the workflow into each repository in `targets.txt`, sets the `PERSONAL_DENYLIST` secret, and opens a PR. |
-| `targets.txt` | Repositories that receive the check. |
+| `sync.sh` | Copies `guard.sh` and the workflow into each repository in `targets.local.txt`, sets the `PERSONAL_DENYLIST` secret, and opens a PR. |
+| `targets.example.txt` | Format for `targets.local.txt` (git-ignored), the repositories that receive the check. |
 | `local/git-hooks/_dispatch` | Versioned copy of the global hook dispatcher. |
 | `local/claude/block-bypass.sh` | Claude Code PreToolUse hook that refuses hook bypasses, identity changes, force-pushes to main, and Bash reads of the denylist or `.env` files. |
 | `local/install.sh` | Idempotent installer for the local half (gitleaks, hook links, git config, Claude hook and settings). |

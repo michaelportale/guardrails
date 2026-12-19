@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-19 - Sync targets live in a git-ignored file
+- Why: this repository is public, so every repository name added to `targets.txt` was published.
+- `sync.sh` reads `targets.local.txt` (git-ignored) or `owner/repo` arguments, and stops with a hint when neither is there. `targets.example.txt` shows the format. `targets.txt` is removed.
+- `docs/adr/2026-12-19-public-repo-names.md`: the names already in `targets.txt` history stay public by the owner's decision and are not an audit finding. `AGENTS.md` points to it.
+
 ## 2026-12-18 - Commit shared Claude files; block only personal and machine state
 - Why: `CLAUDE.md` and the project `.claude/` folder (settings, hooks, commands, skills) are the documented shared Claude Code files, and plans meant for the next session or another agent need to be committed somewhere. The old rule blocked all of them.
 - `guard.sh`: an allow list (`CLAUDE.md` and `AGENTS.md` anywhere, `GEMINI.md`, `.github/copilot-instructions.md`, `PRD.md`, repo-root `.claude/`, `.cursor/rules/`, `.agents/skills/`, `docs/plans/`) and a personal list that always wins (`CLAUDE.local.md`, `.claude/settings.local.json`, `.claude/launch.json`, `.claude/worktrees/`, nested `.claude/`, `.work/`). Dropped the `*handoff*.md`/`HANDOFF*.md` name rules: blocking is by folder. Scrap `docs/` folders stay blocked.
