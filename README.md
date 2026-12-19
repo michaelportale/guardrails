@@ -32,4 +32,4 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 ## Limits
 
 - On GitHub Free, private repositories cannot require a passing check before merge, so a failure there is a red ✗, not a block.
-- Pull requests from forks receive no secrets, so the denylist check is skipped for them; the other checks still run.
+- Pull requests from forks receive no secrets, so the denylist check is skipped for them and the job prints a notice saying so; the other checks still run. Same-repository pull requests and pushes require the denylist.
