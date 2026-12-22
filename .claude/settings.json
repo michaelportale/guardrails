@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(bash tests/run.sh)",
+      "Bash(shellcheck *)",
+      "Bash(bash -n *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git add -A)",
+      "Bash(git add -u)",
+      "Bash(git add .)",
+      "Bash(git add -- *)",
+      "Bash(git commit *)",
+      "Bash(git switch -c *)",
+      "Bash(git push)",
+      "Bash(git push -u origin *)",
+      "Bash(git push origin *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr merge * --squash *)"
+    ],
+    "deny": [
+      "Read(**/.env*)",
+      "Read(**/*.p8)",
+      "Read(**/*.pem)",
+      "Bash(git add -f*)",
+      "Bash(git add --force*)",
+      "Bash(git add * -f*)",
+      "Bash(git add * --force*)",
+      "Bash(git add --f*)",
+      "Bash(git add * --f*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push * +*)",
+      "Bash(./sync.sh*)",
+      "Bash(bash sync.sh*)",
+      "Bash(bash ./sync.sh*)",
+      "Bash(sh sync.sh*)",
+      "Bash(sh ./sync.sh*)",
+      "Bash(gh workflow run *)",
+      "Bash(gh secret *)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/stop-checks.sh",
+            "timeout": 30,
+            "statusMessage": "Checking changed shell scripts"
+          }
+        ]
+      }
+    ]
+  }
+}

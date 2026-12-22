@@ -297,9 +297,27 @@ expect 0 "second install" bash "$root/local/install.sh"
 if [ "$before" = "$(shasum "$HOME/.claude/settings.json")" ]; then passed=$((passed + 1)); echo "ok   - second install leaves settings.json unchanged"; else failed=$((failed + 1)); echo "FAIL - second install changed settings.json"; fi
 expect 0 "existing settings are kept" jq -e '.model == "keep" and (.permissions.allow == ["Bash(ls)"]) and (.hooks.PreToolUse | length == 2) and (.permissions.deny | length == 2)' "$HOME/.claude/settings.json"
 
+echo "# .claude/hooks/stop-checks.sh"
+stop_hook="$root/.claude/hooks/stop-checks.sh"
+# stop_exits <code> <json>: run the hook in $repo and require that exact exit code.
+stop_exits() { local rc=0; printf '%s' "$2" | CLAUDE_PROJECT_DIR="$repo" bash "$stop_hook" || rc=$?; [ "$rc" = "$1" ]; }
+new_repo; git -C "$repo" update-ref refs/remotes/origin/main HEAD
+stage notes.md "docs only"
+expect 0 "docs-only change exits 0" stop_exits 0 '{}'
+stage ok.sh '#!/usr/bin/env bash
+echo ok'
+expect 0 "clean script exits 0" stop_exits 0 '{}'
+stage bad.sh '#!/usr/bin/env bash
+if true; then'
+expect 0 "staged syntax error exits 2" stop_exits 2 '{}'
+git -C "$repo" commit -qm "add bad script"
+expect 0 "committed syntax error exits 2" stop_exits 2 '{}'
+output_has "bash -n bad.sh"
+expect 0 "stop_hook_active exits 0" stop_exits 0 '{"stop_hook_active":true}'
+
 echo "# shellcheck"
 if command -v shellcheck >/dev/null; then
-  expect 0 "shellcheck" shellcheck "$root/guard.sh" "$root/sync.sh" "$root/tests/run.sh" "$root/local/install.sh" "$root/local/claude/block-bypass.sh" "$root/local/git-hooks/_dispatch"
+  expect 0 "shellcheck" shellcheck "$root/guard.sh" "$root/sync.sh" "$root/tests/run.sh" "$root/local/install.sh" "$root/local/claude/block-bypass.sh" "$root/local/git-hooks/_dispatch" "$stop_hook"
 else
   failed=$((failed + 1)); echo "FAIL - shellcheck not installed"
 fi

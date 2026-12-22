@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-12-21 - Repo baseline: Claude settings, Stop hook, ignore policy
+- Why: without a `CLAUDE.md`, Claude Code never loaded `AGENTS.md` here, and nothing stopped an agent from running `sync.sh` or ending a turn with a broken script.
+- Added `CLAUDE.md` (imports `AGENTS.md`) and `.claude/settings.json` with allow and deny rules.
+- Added a Stop hook that runs `bash -n` and shellcheck on the scripts a branch changes. `tests/run.sh` covers it.
+- `.gitignore` now covers env files, scrap and personal agent files itself, instead of relying on a global ignore file.
+- `AGENTS.md`: `sync.sh` needs the owner's OK, plus a project section. `docs/ARCHITECTURE.md`: corrected the line that called this repository private, and added "Agent tooling".
+
 ## 2026-12-19 - Sync targets live in a git-ignored file
 - Why: this repository is public, so every repository name added to `targets.txt` was published.
 - `sync.sh` reads `targets.local.txt` (git-ignored) or `owner/repo` arguments, and stops with a hint when neither is there. `targets.example.txt` shows the format. `targets.txt` is removed.

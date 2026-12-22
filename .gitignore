@@ -6,3 +6,25 @@ docs/*
 
 # Real sync targets: repository names stay local (see docs/adr/2026-12-19-public-repo-names.md)
 targets.local.txt
+
+# Secrets and local data
+.env*
+*.db
+
+# Agent scrap, personal config and tool state (guard.sh blocks committing these)
+.work/
+.superpowers/
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
+.claude/launch.json
+.impeccable/*
+!.impeccable/config.json
+!.impeccable/design.json
+!.impeccable/surfaces/
+!.impeccable/live/
+.impeccable/live/*
+!.impeccable/live/config.json
+!.impeccable/critique/
+.impeccable/critique/*
+!.impeccable/critique/ignore.md

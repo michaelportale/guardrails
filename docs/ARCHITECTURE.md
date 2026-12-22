@@ -25,7 +25,13 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 - The denylist never lives in a repository: locally `~/.config/git/personal-denylist`, in CI the `PERSONAL_DENYLIST` secret. Matched values are never printed.
 
 ## Constraints
-- Private repository; repositories receive copies, not a shared workflow (a private repo cannot share workflows with the BetItApp organization).
+- Public repository: no personal data and no new target repository names in commits. Repositories receive copies, not a shared workflow, so each keeps running the version it last synced.
 - On GitHub Free, private repositories cannot require a passing check, so failures there are signals, not blocks.
 - Changing `guard.sh` affects every repository: run `tests/run.sh`, then `./sync.sh`.
 - `guard.sh` runs under macOS bash 3.2 locally and bash 5 in CI.
+
+## Agent tooling
+- `CLAUDE.md` imports `AGENTS.md`, so Claude Code and other agents read the same rules.
+- `.claude/settings.json` (shared): allows the test, lint and normal git commands; denies `sync.sh`, `gh secret`, force-adds, force-pushes and reads of env files and keys. Personal overrides go in the git-ignored `.claude/settings.local.json`.
+- `Stop` runs `.claude/hooks/stop-checks.sh`: `bash -n` and shellcheck on every script changed since the merge base with `origin/main`, committed or not. A failure exits 2 and goes back to Claude. The full suite is left to `tests/run.sh` and CI.
+- There is no format hook because the repository has no formatter.
