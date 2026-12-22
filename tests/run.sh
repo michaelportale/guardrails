@@ -313,7 +313,8 @@ expect 0 "staged syntax error exits 2" stop_exits 2 '{}'
 git -C "$repo" commit -qm "add bad script"
 expect 0 "committed syntax error exits 2" stop_exits 2 '{}'
 output_has "bash -n bad.sh"
-expect 0 "stop_hook_active exits 0" stop_exits 0 '{"stop_hook_active":true}'
+expect 0 "a second stop checks again but does not block" stop_exits 0 '{"stop_hook_active":true}'
+output_has '{"systemMessage":"Stop checks: bash -n bad.sh still failing'
 
 echo "# shellcheck"
 if command -v shellcheck >/dev/null; then
