@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-12-22 - Codex follows the Claude rules
+- Why: Codex had none of this repository's own deny rules or end-of-turn checks.
+- Codex now follows the same rules as Claude: `.codex/config.toml` runs `.claude/hooks/codex-guard.py`, which applies the deny list in `.claude/settings.json`, and the same Stop checks.
+- Added an MIT `LICENSE`.
+- Replaced em dashes in prose, comments and headings.
+
 ## 2026-12-21 - Repo baseline: Claude settings, Stop hook, ignore policy
 - Why: without a `CLAUDE.md`, Claude Code never loaded `AGENTS.md` here, and nothing stopped an agent from running `sync.sh` or ending a turn with a broken script.
 - Added `CLAUDE.md` (imports `AGENTS.md`) and `.claude/settings.json` with allow and deny rules.
@@ -29,22 +35,22 @@ Newest first.
 - `tests/run.sh`: every allowed and blocked path in both staged and range mode, plus a case where the personal list wins inside `.claude/`.
 - Companion change in agent-skills: AGENTS.md template folder convention (`.work/` scrap, `docs/` real docs, `docs/plans/` dated plans) and the global git ignore.
 
-## 2026-12-07 — actions/checkout v4.2.2 → v7.0.1
+## 2026-12-07 - actions/checkout v4.2.2 → v7.0.1
 - Why: three major versions behind (found by agent-skills' monthly pin report). Still pinned by commit SHA.
 - Checked the breaking changes: v5 runs on Node 24 (needs runner ≥ 2.327.1; hosted runners have it), v6 keeps the persisted token in a separate file instead of `.git/config`, v7 refuses fork-PR checkout under `pull_request_target`/`workflow_run`. None affects these workflows: they use `pull_request`/`push` and only read history with `fetch-depth: 0`.
 - `template/.github/workflows/guardrails.yml` and `.github/workflows/self-test.yml`; reaches each repo through `sync.sh`.
 
-## 2026-12-07 — Local hooks refuse to commit without a denylist
+## 2026-12-07 - Local hooks refuse to commit without a denylist
 - Why: on a new or rebuilt machine the denylist file is absent, and `guard.sh` then skips the denylist check without a word; only CI enforced it.
 - `local/git-hooks/_dispatch`: pre-commit and commit-msg block when there is no denylist file with at least one term and no `PERSONAL_DENYLIST`. The one-off bypass variable still works. `guard.sh` is unchanged, so CI and cloud behaviour are the same.
 - `local/install.sh`: `--check` lists a missing denylist; install prints an action line. It never creates the file.
 
-## 2026-12-07 — sync.sh opens a new PR after an earlier one merged
+## 2026-12-07 - sync.sh opens a new PR after an earlier one merged
 - Why: re-running `sync.sh` reused the merged PR from the previous sync, so 10 repos got the updated branch pushed but no open PR, and kept running the old check.
 - `sync.sh` reuses only an open `chore/guardrails-sync` PR and creates one otherwise; a missing or inaccessible repo is skipped instead of aborting the run.
 - `targets.txt`: removed `michaelportale/openGym` (repository no longer exists).
 
-## 2026-12-05 — Identity allowlist, CI range fix, local half versioned
+## 2026-12-05 - Identity allowlist, CI range fix, local half versioned
 - Why: agent-skills commits were authored as `maintainer@users.noreply.github.com`, which GitHub links to an unrelated account, and the denylist cannot catch addresses it doesn't list.
 - `guard.sh`: commit identity allowlist in both modes, overridable with `ALLOWED_COMMIT_EMAILS`; it also allows `noreply@anthropic.com` (Claude cloud commits) and the legacy username noreply.
 - `guard.sh ci-range`: replaces the inline workflow bash. A first push or force-push to the default branch now checks the whole history instead of skipping.
@@ -56,7 +62,7 @@ Newest first.
 - `tests/run.sh` plus a `self-test` workflow with pinned gitleaks and shellcheck.
 - Added `michaelportale/agent-skills` to targets (not yet synced).
 
-## 2026-12-01 — Created
+## 2026-12-01 - Created
 - `guard.sh` with `staged` and `range` modes: agent files and working notes, 40-line AGENTS.md cap, personal denylist, gitleaks, commit identities (range only).
 - Vendored CI workflow and `sync.sh`; synced to all 14 repositories, private and public.
 - Global pre-commit hook switched to call `guard.sh`.
