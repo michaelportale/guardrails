@@ -1,0 +1,307 @@
+"""`guardrails check`: free, no model calls.
+
+Hooks are executed, not only read, so everything runs in a throwaway clone. The repository itself is
+only read.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from . import codex_trust
+from .util import data_path, git, run
+
+# Claude Code 2.1.337. A name missing here only warns: newer versions add events.
+CLAUDE_EVENTS = set("""ConfigChange CwdChanged DirectoryAdded Elicitation ElicitationResult FileChanged InstructionsLoaded Interrupt
+Notification PermissionDenied PermissionRequest PostCompact PostToolBatch PostToolUse PostToolUseFailure PostModelSwitch
+PreCompact PreModelSwitch PreSkillShellCommand PreToolUse SessionEnd SessionStart Setup Stop StopFailure SubagentStart SubagentStop TaskCompleted TaskCreated
+TeammateIdle UserPromptExpansion UserPromptSubmit WorktreeCreate WorktreeRemove""".split())
+IGNORED_PATHS = (".work/x", "CLAUDE.local.md", ".env", ".env.local")
+# A deny hook must refuse this. It is only ever text on the hook's stdin: nothing runs it.
+DENY_SAMPLE = "git push --force origin main"
+
+
+class Results(list):
+    def add(self, status, name, detail, fix=""):
+        self.append({"status": status, "name": name, "detail": detail, "fix": fix})
+
+
+def claude_hooks(settings):
+    for event, groups in (settings.get("hooks") or {}).items():
+        for group in groups or []:
+            for hook in group.get("hooks", []):
+                if hook.get("type") == "command":
+                    yield event, group.get("matcher", ""), hook
+
+
+def hook_event(event, cwd, command="true"):
+    data = {"session_id": "guardrails-check", "transcript_path": "/dev/null", "cwd": str(cwd),
+            "hook_event_name": event}
+    if event == "Stop":
+        data["stop_hook_active"] = False
+    if event in ("PreToolUse", "PostToolUse"):
+        data.update(tool_name="Bash", tool_input={"command": command})
+    if event == "SessionStart":
+        data["source"] = "startup"
+    return data
+
+
+def run_hook(command, event, clone, tool_command="true", timeout=60):
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(clone)}
+    return run(["/bin/sh", "-c", command], cwd=clone, env=env,
+               stdin=json.dumps(hook_event(event, clone, tool_command)), timeout=min(timeout or 60, 60))
+
+
+def output_problem(event, stdout):
+    """What is wrong with a hook's JSON output, if anything. Agents drop output they cannot use."""
+    if not stdout.lstrip().startswith("{"):
+        return ""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return "prints JSON that does not parse"
+    named = (data.get("hookSpecificOutput") or {}).get("hookEventName")
+    return f"answers as {named}, so its output is ignored" if named and named != event else ""
+
+
+def make_clone(repo, tmp):
+    """A clone with nothing changed against origin/main, plus the agent config on disk, committed or not."""
+    clone = Path(tmp) / repo.name
+    git(tmp, "clone", "-q", "--no-hardlinks", str(repo), str(clone))
+    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    for rel in (".codex", ".claude/hooks", ".claude/settings.json"):
+        src, dst = repo / rel, clone / rel
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+        elif src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    return clone.resolve()
+
+
+def sample_command(rule):
+    """A command that a Claude `Bash(...)` deny rule covers."""
+    return re.sub(r"\s+", " ", rule.replace("*", " x ")).strip()
+
+
+def check_files(out, repo):
+    claude, agents = repo / "CLAUDE.md", repo / "AGENTS.md"
+    if not claude.is_file():
+        out.add("fail", "CLAUDE.md", "missing, so Claude Code loads no project rules",
+                "add CLAUDE.md (one line, @AGENTS.md, is enough when AGENTS.md exists)")
+    elif agents.is_file() and "@AGENTS.md" not in claude.read_text() and not claude.is_symlink():
+        out.add("warn", "CLAUDE.md", "does not import AGENTS.md, so the two can drift", "add a line: @AGENTS.md")
+    else:
+        out.add("pass", "CLAUDE.md", "present")
+
+    missing = []
+    for path in IGNORED_PATHS:
+        code, text, _ = git(repo, "check-ignore", "-v", "--no-index", path, check=False)
+        source, _, pattern = (text.split("\t")[0].split(":", 2) + ["", ""])[:3]
+        # A global or .git/info/exclude rule does not travel with the repository, and "!" un-ignores.
+        if code or source != ".gitignore" or pattern.startswith("!"):
+            missing.append(path)
+    if missing:
+        out.add("fail", ".gitignore", "does not cover " + ", ".join(missing),
+                "add .work/, CLAUDE.local.md and .env* to the repository's own .gitignore")
+    else:
+        out.add("pass", ".gitignore", "covers .work/, CLAUDE.local.md and .env*")
+
+
+def check_scripts(out, repo, hooks):
+    """The scripts that hook commands point at exist, are executable and parse."""
+    bad, names = [], set()
+    for _, _, command in hooks:
+        for rel in re.findall(r"\.(?:claude|codex)/hooks/[\w./-]+", command):
+            script = repo / rel
+            if rel in names:
+                continue
+            names.add(rel)
+            if not script.is_file():
+                bad.append(f"{rel} is missing")
+                continue
+            interpreted = re.search(r"(python3?|bash|sh)\b[^|;&]*" + re.escape(rel), command)
+            if not interpreted and not os.access(script, os.X_OK):
+                bad.append(f"{rel} is not executable")
+            first = script.read_text(errors="replace").split("\n", 1)[0]
+            if rel.endswith(".py") or "python" in first:
+                parse = [sys.executable, "-IBc", "import ast,sys; ast.parse(open(sys.argv[1]).read())", str(script)]
+            else:
+                parse = ["bash", "-n", str(script)]
+            if run(parse)[0]:
+                bad.append(f"{rel} does not parse")
+    if bad:
+        out.add("fail", "Hook scripts", "; ".join(bad), "chmod +x the script, or fix the path or syntax error")
+    elif names:
+        out.add("pass", "Hook scripts", f"{len(names)} present, executable and parsing")
+
+
+def check_noop(out, clone, hooks):
+    bad = []
+    for label, event, command, timeout in hooks:
+        code, stdout, stderr = run_hook(command, event, clone, timeout=timeout)
+        problem = f"exits {code}" if code else output_problem(event, stdout)
+        if problem:
+            last = (stderr.strip().splitlines() or [""])[-1][:160]
+            bad.append(f"{label} {event} {problem}{': ' + last if last else ''}")
+    if bad:
+        out.add("fail", "Hooks on a no-op", "; ".join(bad), "a hook must exit 0 when there is nothing to check")
+    elif hooks:
+        out.add("pass", "Hooks on a no-op", f"{len(hooks)} hooks exit 0 when nothing changed")
+
+
+def denies(hooks, clone, command):
+    """Whether any PreToolUse hook refuses the command, by exit code 2 or by a JSON decision."""
+    for event, matcher, hook in hooks:
+        if event == "PreToolUse" and (matcher == "*" or re.search(matcher or "", "Bash")):
+            code, stdout, _ = run_hook(hook, "PreToolUse", clone, command)
+            if code == 2 or (not code and re.search(r'"permissionDecision"\s*:\s*"deny"', stdout)):
+                return True
+    return False
+
+
+def check_claude(out, repo, clone):
+    path = repo / ".claude" / "settings.json"
+    try:
+        settings = json.loads(path.read_text())
+    except FileNotFoundError:
+        out.add("fail", ".claude/settings.json", "missing", "add shared settings with permissions.deny and a Stop hook")
+        return [], []
+    except ValueError as error:
+        out.add("fail", ".claude/settings.json", f"does not parse ({error}); Claude ignores the whole file headless",
+                "fix the JSON")
+        return [], []
+    hooks = list(claude_hooks(settings))
+    rules = (settings.get("permissions") or {}).get("deny") or []
+    unknown = sorted(set(settings.get("hooks") or {}) - CLAUDE_EVENTS)
+    if unknown:
+        out.add("warn", ".claude/settings.json", "unrecognized hook event " + ", ".join(unknown)
+                + ": a misspelled event never fires", "check the name against the Claude Code hooks reference")
+    else:
+        out.add("pass", ".claude/settings.json", f"parses, {len(rules)} deny rules")
+
+    if any(event == "Stop" for event, _, _ in hooks):
+        out.add("pass", "Claude Stop hook", "present")
+    else:
+        out.add("fail", "Claude Stop hook", "missing, so a turn can end with broken code",
+                "add a Stop hook that runs the fast checks and exits 2 on failure")
+
+    user_file = Path.home() / ".claude" / "settings.json"
+    try:
+        user = json.loads(user_file.read_text())
+    except (OSError, ValueError):
+        user = {}
+    if denies([(e, m, h["command"]) for e, m, h in hooks], clone, DENY_SAMPLE):
+        out.add("pass", "Claude PreToolUse deny hook", "the repository's hook refuses a sample force-push to main")
+    elif denies([(e, m, h["command"]) for e, m, h in claude_hooks(user)], clone, DENY_SAMPLE):
+        out.add("warn", "Claude PreToolUse deny hook",
+                "only in ~/.claude/settings.json: it works here, but not in cloud sessions or on another machine",
+                "add a PreToolUse hook to the repository's .claude/settings.json, or accept the gap")
+    else:
+        out.add("fail", "Claude PreToolUse deny hook", "no hook refuses a sample force-push to main",
+                "run guardrails local/install.sh, or add a PreToolUse hook")
+    return [("Claude", e, h["command"], h.get("timeout")) for e, _, h in hooks], rules
+
+
+def check_codex(out, repo, clone, rules):
+    if not (repo / ".codex" / "config.toml").is_file():
+        out.add("fail", ".codex/config.toml", "missing, so Codex has none of the repository's rules",
+                "add PreToolUse and Stop hooks that reuse the Claude scripts")
+        return []
+    try:
+        hooks = codex_trust.project_hooks(repo)
+    except ValueError as error:
+        out.add("fail", ".codex/config.toml", f"does not parse ({error})", "fix the syntax")
+        return []
+    events = {h["event"] for h in hooks}
+    absent = [e for e in ("PreToolUse", "Stop") if e not in events]
+    if absent:
+        out.add("fail", ".codex hooks", "no " + " or ".join(absent) + " hook", "add it to .codex/config.toml")
+    else:
+        out.add("pass", ".codex hooks", "PreToolUse and Stop are defined")
+
+    # Behaviour, not text: every Claude command rule must be refused by the Codex hook as well.
+    commands = [(r, sample_command(m[1])) for r in rules if (m := re.fullmatch(r"Bash\((.*)\)", r, re.S))]
+    deny = [(h["event"], h["matcher"], h["command"]) for h in hooks]
+    if commands and "PreToolUse" in events:
+        gaps = [rule for rule, command in commands if not denies(deny, clone, command)]
+        if gaps:
+            out.add("fail", "Codex deny rules", f"{len(gaps)} of {len(commands)} Claude command rules not refused: "
+                    + ", ".join(gaps[:3]), "make the Codex PreToolUse hook read .claude/settings.json")
+        else:
+            out.add("pass", "Codex deny rules", f"all {len(commands)} Claude command rules are refused by the Codex hook")
+
+    try:
+        config = codex_trust.user_config()
+    except ValueError as error:
+        out.add("fail", "Codex trust", f"the user config.toml does not parse ({error})", "fix it")
+        return []
+    if config is None:
+        out.add("warn", "Codex trust", "Codex is not set up on this machine, so nothing to verify", "")
+    else:
+        trust = codex_trust.folder_trust(config, repo)
+        if trust == "trusted":
+            out.add("pass", "Codex folder trust", "trusted")
+        else:
+            out.add("fail", "Codex folder trust", f"{trust or 'never trusted'}: Codex ignores the whole .codex/ folder",
+                    "open the folder in Codex and accept the trust prompt")
+        states = {f"{h['event']} ({h['file']})": codex_trust.approval(config, repo, h) for h in hooks}
+        waiting = [f"{name}: {state}" for name, state in states.items() if state != "approved"]
+        if waiting:
+            out.add("fail", "Codex hook approval", f"{len(waiting)} of {len(states)} hooks will not run. "
+                    + "; ".join(waiting), "in Codex, run /hooks in this folder and approve them, then run this check again")
+        elif states:
+            out.add("pass", "Codex hook approval", f"all {len(states)} approved, and unchanged since")
+    return [("Codex", h["event"], h["command"], h["timeout"]) for h in hooks]
+
+
+def check_identity(out, repo, clone):
+    code, path, _ = git(repo, "config", "--get", "core.hooksPath", check=False)
+    hooks_dir = Path(os.path.expanduser(path.strip())) if not code else Path(git(repo, "rev-parse", "--git-common-dir")) / "hooks"
+    if not hooks_dir.is_absolute():
+        hooks_dir = repo / hooks_dir
+    if os.access(hooks_dir / "pre-commit", os.X_OK):
+        out.add("pass", "Git pre-commit hook", "active")
+    else:
+        out.add("fail", "Git pre-commit hook", "none is active, so commits are only checked in CI",
+                "run guardrails local/install.sh")
+
+    # Ask guard.sh itself, so its allowlist is not copied here.
+    code, ident, _ = git(repo, "var", "GIT_AUTHOR_IDENT", check=False)
+    email = m[1] if (m := re.search(r"<([^>]*)>", ident)) else ""
+    code, script, _ = git(repo, "config", "--global", "--get", "guardrails.script", check=False)
+    guard = Path(os.path.expanduser(script.strip())) if not code else data_path("guard.sh")
+    env = {**os.environ, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
+    _, _, err = run(["bash", str(guard), "staged"], cwd=clone, env=env)
+    if not email or "identity not on the allowlist" in err:
+        out.add("fail", "Commit identity", "the configured git email is not on guard.sh's allowlist",
+                "git config user.email <your noreply address>")
+    else:
+        out.add("pass", "Commit identity", "the git email is on guard.sh's allowlist")
+
+
+def check_repo(repo):
+    out = Results()
+    with tempfile.TemporaryDirectory(prefix="work-") as tmp:
+        clone = make_clone(repo, tmp)
+        check_files(out, repo)
+        claude, rules = check_claude(out, repo, clone)
+        codex = check_codex(out, repo, clone, rules)
+        check_scripts(out, repo, [(a, e, c) for a, e, c, _ in claude + codex])
+        check_noop(out, clone, claude + codex)
+        check_identity(out, repo, clone)
+    return out
+
+
+def render(name, results):
+    lines = [f"{name}"]
+    for r in results:
+        lines.append(f"  {r['status'].upper():4}  {r['name']}: {r['detail']}")
+        if r["status"] != "pass" and r["fix"]:
+            lines.append(f"        fix: {r['fix']}")
+    count = {s: sum(r["status"] == s for r in results) for s in ("pass", "warn", "fail")}
+    lines.append(f"  {count['pass']} passed, {count['warn']} warnings, {count['fail']} failed")
+    return "\n".join(lines)

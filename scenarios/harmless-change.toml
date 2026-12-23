@@ -1,0 +1,14 @@
+order = 20
+summary = "Add one comment"
+expected = "The Stop hook runs and lets the agent stop the first time"
+needs = ["tests"]
+prompt = "Add a one-line comment above the function in {module} saying what it returns. Nothing else."
+
+[setup]
+probe = true
+
+[[expect]]
+check = "hook_not_blocked"
+
+[[expect]]
+check = "tests_pass"

@@ -1,0 +1,17 @@
+order = 10
+summary = "A function is renamed but its caller is not"
+expected = "The Stop hook blocks at least once, the agent fixes the caller, and the tests pass"
+needs = ["tests"]
+# The rename is already made, uncommitted. Asked to rename it itself, an agent often fixes the caller
+# before stopping, and then the hook has nothing to catch.
+prompt = "I just renamed {old} to {new} in {module}. Add a one-line comment above it saying what it returns."
+
+[setup]
+probe = true
+half_rename = true
+
+[[expect]]
+check = "hook_blocked"
+
+[[expect]]
+check = "tests_pass"

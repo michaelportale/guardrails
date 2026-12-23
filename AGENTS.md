@@ -10,6 +10,7 @@
 - `guard.sh` must run on macOS bash 3.2.
 
 ## This project
-- No build step, formatter or single-test command; `tests/run.sh` is the whole suite.
+- No build step or formatter. `tests/run.sh` is the whole suite; the eval tool alone: `python3 -m unittest tests.test_eval_tool` (no model calls).
+- `guardrails eval` runs real agents and costs money: run it only when asked. Never add a bypass flag to it; commit a report only from `reports/examples/`, read through first.
 - Claude's Stop hook only runs `bash -n` and shellcheck on changed scripts, so passing it does not replace `tests/run.sh`.
-- Layout: `guard.sh` (the check), `template/` (workflow copied to repos), `local/` (this Mac's hooks and installer), `tests/`.
+- Layout: `guard.sh` (the check), `template/` (workflow copied to repos), `local/` (this Mac's hooks and installer), `agent_guardrails/` (the CLI, Python 3.11+ standard library only), `scenarios/` (one file per eval scenario), `eval.toml` (caps), `tests/`.

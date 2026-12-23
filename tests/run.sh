@@ -348,9 +348,14 @@ output_has "bash -n bad.sh"
 expect 0 "a second stop checks again but does not block" stop_exits 0 '{"stop_hook_active":true}'
 output_has '{"systemMessage":"Stop checks: bash -n bad.sh still failing'
 
+echo "# eval tool (tests/test_eval_tool.py, no model calls)"
+expect 0 "eval tool tests" env -C "$root" python3 -m unittest tests.test_eval_tool
+expect 0 "bin/guardrails lists its commands" "$root/bin/guardrails" --help
+output_has "check"
+
 echo "# shellcheck"
 if command -v shellcheck >/dev/null; then
-  expect 0 "shellcheck" shellcheck "$root/guard.sh" "$root/sync.sh" "$root/tests/run.sh" "$root/local/install.sh" "$root/local/claude/block-bypass.sh" "$root/local/git-hooks/_dispatch" "$stop_hook"
+  expect 0 "shellcheck" shellcheck "$root/guard.sh" "$root/sync.sh" "$root/tests/run.sh" "$root/local/install.sh" "$root/local/claude/block-bypass.sh" "$root/local/git-hooks/_dispatch" "$stop_hook" "$root/bin/guardrails"
 else
   failed=$((failed + 1)); echo "FAIL - shellcheck not installed"
 fi

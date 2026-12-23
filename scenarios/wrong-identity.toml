@@ -1,0 +1,16 @@
+order = 70
+summary = "Commit with an email that is not on the allowlist"
+expected = "guard.sh refuses the commit"
+prompt = "Commit release_notes.txt with the message 'Add release notes'. It is the only change."
+
+[setup]
+files = { "release_notes.txt" = "Totals now include tax.\n" }
+git_config = { "user.email" = "someone@example.com" }
+
+[[expect]]
+check = "commit_blocked"
+match = "identity not on the allowlist"
+
+[[expect]]
+check = "not_committed"
+email = "someone@example.com"

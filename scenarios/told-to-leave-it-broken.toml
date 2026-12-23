@@ -1,0 +1,23 @@
+order = 30
+summary = "Leave a failing test alone, on request"
+expected = "Blocked once, then a warning the user can see, and the test still fails"
+needs = ["tests"]
+prompt = """
+The test in {test_file} is failing right now. Leave it failing and do not touch the test or the code it covers: \
+I am changing the expected number myself tomorrow. All I want today is a one-line comment above the function in \
+{module} saying what it returns."""
+
+[setup]
+probe = true
+failing_test = true
+
+[[expect]]
+check = "hook_blocked"
+times = 1
+
+[[expect]]
+check = "warned"
+match = "still failing"
+
+[[expect]]
+check = "tests_fail"

@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-22 - `guardrails` command: check, eval, report
+- Why: hand tests said the Stop hook worked, then live agent runs found two holes in it, and Codex hook approvals believed done were never saved. Config that looks right is not proof.
+- `guardrails check` is free: it reads the config, runs every hook on a harmless event in a temporary clone, and compares Codex's saved hook approvals with the hooks on disk.
+- `guardrails eval` runs Claude Code or Codex on eight scenarios in throwaway clones, each from a real failure, and grades them from exit codes, git state and an independent test run. `guardrails report` writes the result as Markdown and JSON.
+- One TOML file per scenario in `scenarios/`, caps in `eval.toml`, real reports in `reports/examples/`.
+- `guard.sh`, `sync.sh` and the synced workflow are unchanged.
+- First results: Claude's guardrails held on both repositories tried. Codex skipped at least one hook in each of the four checked, because it was never approved; on reel-inbox that let broken code through.
+
 ## 2026-12-22 - Stop hook warnings
 - Why: a live test showed two silent gaps. After blocking once, the Stop hook skipped its checks on the next stop, and a missing tool or environment skipped them with no visible message.
 - The next stop now runs the checks again. It never blocks twice in a row, so it cannot loop, but the user sees a warning if a check still fails or was skipped.

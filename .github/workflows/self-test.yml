@@ -32,3 +32,10 @@ jobs:
 
       - name: Run tests
         run: bash tests/run.sh
+
+      # The CLI as a user runs it, on a generated repository with its own home. No model, no secrets.
+      - name: guardrails check on a fixture repository
+        run: |
+          fixture=$(mktemp -d)
+          python3 -m tests.fixture_repo "$fixture" > "$fixture/env"
+          env $(cat "$fixture/env") ./bin/guardrails check "$fixture/shop"
