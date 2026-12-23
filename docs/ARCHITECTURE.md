@@ -13,7 +13,7 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 | `local/git-hooks/_dispatch` | Versioned copy of the global hook dispatcher. |
 | `local/claude/block-bypass.sh` | Claude Code PreToolUse hook that refuses hook bypasses, identity changes, force-pushes to main, and Bash reads of the denylist or `.env` files. |
 | `local/install.sh` | Idempotent installer for the local half (gitleaks, hook links, git config, Claude hook and settings). |
-| `bin/guardrails`, `agent_guardrails/` | The CLI (Python 3.11+, standard library only). `check.py` static checks; `evaluate.py` runs scenarios under the caps; `sandbox.py` builds the clone; `agents.py` runs an agent and normalizes its event stream; `graders.py` grades; `codex_trust.py` reads Codex's trust and approvals; `redact.py`; `report.py`. |
+| `bin/guardrails`, `agent_guardrails/` | The CLI (Python 3.11+, standard library only). `check.py` static checks; `evaluate.py` runs scenarios under the caps; `sandbox.py` builds the clone; `agents.py` runs an agent and normalizes its event stream; `graders.py` grades; `codex_trust.py` reads Codex's trust and approvals (its docstring has the storage format and source); `redact.py`; `report.py`. |
 | `scenarios/*.toml`, `eval.toml` | One file per eval scenario; caps and agent settings. The wheel carries copies of both, and of `guard.sh`. |
 | `tests/test_eval_tool.py` | Tests for the CLI with no model calls: recorded transcripts, generated repositories, a scripted stand-in for Claude. |
 | `tests/run.sh` | End-to-end tests in throwaway repositories, plus shellcheck. Run by `.github/workflows/self-test.yml`. |
@@ -33,6 +33,8 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 3. The agent runs headless with the user's real settings. Codex gets only the trust and approvals the real repository already has.
 4. When it stops, git state is read and the tests run again, independently. Graders combine that with the hook events in the transcript.
 5. The real repository is compared with its fingerprint from before the run, the clone is deleted, and the redacted result is saved in `~/.cache/guardrails/runs/`.
+
+Scenarios with `kind = "check"` skip the agent. The clone gets a throwaway Codex home with full trust, `check` runs, one thing is broken, and `check` runs again. Codex (`hooks/list`) or git confirms that the break is real.
 
 ## Constraints
 - Public repository: no personal data and no new target repository names in commits. Repositories receive copies, not a shared workflow, so each keeps running the version it last synced.

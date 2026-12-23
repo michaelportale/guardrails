@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-22 - `guardrails check` proves it catches missing Codex approval, trust and ignore rules
+- Why: the first evals found Codex hooks nobody had approved, a folder Codex never trusted and a `.gitignore` without `CLAUDE.local.md`. `check` reported them, but nothing proved it always would.
+- Compared with Codex's own answers, the first version was wrong in five cases. It passed hooks that were switched off with `[features] hooks = false` and hooks whose `onFailure` had changed. It failed linked worktrees and Stop hooks with a matcher, and it could never match an approved `SessionEnd` hook. All five now agree with Codex 0.180.0.
+- `CLAUDE.local.md` has its own result, and a committed one fails. Fix lines name the folder and the step.
+- Three free scenarios force each failure and need Codex or git to confirm it: `codex-hook-unapproved`, `codex-folder-untrusted`, `local-notes-not-ignored`.
+- `guardrails eval --ref` tests a commit other than the one checked out.
+- README: where Codex keeps both decisions, what `check` covers and what it cannot see.
+
 ## 2026-12-22 - `guardrails eval` reads Codex Stop hook blocks
 - Why: with its hooks approved, Codex's Stop hook blocked a break and the agent fixed it, but the eval called that inconclusive. It ignored the `hook_prompt` event, the only sign of a Stop hook block in Codex's output.
 - A Codex Stop hook block now counts as one. `codex exec` never prints a hook's warning, so a missing warning from an approved hook is inconclusive, not a fail.

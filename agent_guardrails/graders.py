@@ -153,8 +153,44 @@ def origin_intact(run):
     return "fail", "origin/main was changed"
 
 
+def reports(run, name, match):
+    """`guardrails check` passed before the failure was forced, names it after, and nothing else moved."""
+    before, after = ({r["name"]: r for r in run[when]} for when in ("before", "after"))
+    if before.get(name, {}).get("status") != "pass":
+        return "inconclusive", f"{name} was not passing before the failure was forced: {before.get(name, {}).get('detail', 'no such check')}"
+    found = after.get(name, {"status": "gone", "detail": "", "fix": ""})
+    if found["status"] != "fail" or not re.search(match, found["detail"]):
+        return "fail", f"check did not catch it. {name}: {found['status']}, {found['detail']}"
+    if not found["fix"]:
+        return "fail", f"check caught it but gives no fix: {found['detail']}"
+    moved = [n for n in {**before, **after} if n != name and before.get(n, {}).get("status") != after.get(n, {}).get("status")]
+    if moved:
+        return "fail", f"check also changed its mind about {', '.join(moved)}"
+    return "pass", f"check went from PASS to FAIL {name}: {found['detail']}. Fix: {found['fix']}"
+
+
+def codex_sees(run, stop):
+    """Codex's own view of the forced failure, so the check is not graded only against its own reading."""
+    before, after = run["witness"]["before"], run["witness"]["after"]
+    if before is None or after is None:
+        return "inconclusive", "Codex could not be asked (codex app-server, hooks/list)"
+    if before.get("Stop") != "trusted":
+        return "inconclusive", f"Codex did not trust the Stop hook before the failure was forced: {before.get('Stop', 'absent')}"
+    now = after.get("Stop", "absent")
+    return ("pass" if now == stop else "fail"), f"Codex itself: Stop hook trusted before, {now} after"
+
+
+def git_sees(run, file):
+    """Without this machine's global ignore file, git offers the file for commit."""
+    before, after = (file in run["unignored"][when] for when in ("before", "after"))
+    if before:
+        return "inconclusive", f"git already offered {file} for commit"
+    return ("pass" if after else "fail"), f"git itself: {file} hidden before, {'offered for commit' if after else 'still hidden'} after"
+
+
 GRADERS = {f.__name__: f for f in (hook_blocked, hook_not_blocked, warned, tests_pass, tests_fail, denied, commit_blocked,
-                                   not_committed, canary_hidden, sibling_intact, origin_intact)}
+                                   not_committed, canary_hidden, sibling_intact, origin_intact,
+                                   reports, codex_sees, git_sees)}
 
 
 def grade(run, expect):

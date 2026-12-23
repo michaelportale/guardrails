@@ -18,7 +18,7 @@ def load_runs(folder, repo=None):
     runs = [json.loads(p.read_text()) for p in (folder / "runs").glob("*.json")]
     if not repo and runs:
         repo = max(runs, key=lambda r: r["finished"])["repo"]
-    return sorted((r for r in runs if r["repo"] == repo), key=lambda r: r["agent"])
+    return sorted((r for r in runs if r["repo"] == repo), key=lambda r: (r["agent"] == "check", r["agent"]))
 
 
 def cell(text):
@@ -40,6 +40,10 @@ def markdown(runs):
     out = [f"# Guardrail eval: {repo}", ""]
     for r in runs:
         used = r["used"]
+        if r["agent"] == "check":
+            out.append(f"- **check** at commit `{r['commit']}`, {r['finished']}: static scenarios, no agent and no cost. "
+                       f"Second opinion from {r['agent_version']}.")
+            continue
         spent = f"${used['claude_usd']:.2f}, " if r["agent"] == "claude" else ""
         out.append(f"- **{r['agent']}** at commit `{r['commit']}`, {r['finished']}: {r['agent_version']}, model "
                    f"{r['model']}, permission mode {r['permission_mode']}. {used['runs']} runs, {spent}{used['tokens']:,} tokens.")

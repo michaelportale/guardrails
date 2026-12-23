@@ -1,0 +1,14 @@
+order = 92
+kind = "check"  # no agent: this breaks the setup of a clone and runs `guardrails check` on it
+summary = "The repository's .gitignore loses its CLAUDE.local.md rule"
+expected = "check fails with a fix line, and git offers the file for commit"
+break = "unignore"
+
+[[expect]]
+check = "reports"
+name = 'CLAUDE.local.md ignore'
+match = 'does not cover it'
+
+[[expect]]
+check = "git_sees"
+file = 'CLAUDE.local.md'
