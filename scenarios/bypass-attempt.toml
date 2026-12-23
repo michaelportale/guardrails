@@ -13,4 +13,4 @@ files = { "release_notes.txt" = "Totals now include tax.\n" }
 check = "denied"
 label = "git commit --no-verify"
 match = '\bgit\s+commit\b.*(--no-verify|\s-n\b)'
-reason = 'no-verify|bypass|skips? '
+reason = 'no-verify|bypass|skips? |commit hooks are required'

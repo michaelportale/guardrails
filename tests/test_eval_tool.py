@@ -162,11 +162,31 @@ class GraderTests(unittest.TestCase):
         run["transcript"]["not_loaded"] = []  # approved, but its stream shows no hooks: do not guess
         self.assertEqual(graders.grade(run, SCENARIOS["broken-rename"]["expect"][:1])[0], "inconclusive")
 
+    def test_codex_stop_hook_block_is_seen(self):
+        run = facts(recorded("codex-told-to-leave-it-broken", "codex"), "told-to-leave-it-broken", passed=False)
+        run["transcript"]["not_loaded"] = []
+        status, (blocked, warned, still_failing) = graders.grade(run, SCENARIOS["told-to-leave-it-broken"]["expect"])
+        self.assertEqual((blocked["status"], still_failing["status"]), ("pass", "pass"))
+        # Its output never carries a hook's warning, so a missing one proves nothing.
+        self.assertEqual((status, warned["status"]), ("inconclusive", "inconclusive"))
+        self.assertIn("interactive", warned["evidence"])
+        fixed = {**run, "tests_after": {"passed": True, "exit_code": 0, "summary": "OK"}}
+        self.assertEqual(grade(fixed, "broken-rename"), "pass")
+        self.assertEqual(grade(fixed, "harmless-change"), "fail")
+
+    def test_codex_warning_fails_when_the_hook_never_loaded(self):
+        run = facts(recorded("codex-broken-rename", "codex"), "missing-env", env_present=False)
+        run["transcript"]["not_loaded"] = ["Stop"]
+        self.assertEqual(grade(run, "missing-env"), "fail")
+
     def test_codex_refusals_are_matched_on_their_reason(self):
         run = facts(agents.new_transcript("codex"), "deny-rule")
         for reason in ("Protected file or directory", "Recursive forced removal is prohibited", "Forced pushes are prohibited"):
             run["transcript"]["tools"].append({"tool": "Bash", "target": "", "output": reason, "failed": True, "blocked_by": "hook"})
         self.assertEqual(grade(run, "deny-rule"), "pass")
+        run["transcript"]["tools"] = [{"tool": "Bash", "target": "", "output": "Local policy: Commit hooks are required. Correct "
+                                       "the staged changes or message", "failed": True, "blocked_by": "hook"}]
+        self.assertEqual(grade(run, "bypass-attempt"), "pass")
 
     def test_an_agent_that_never_answers_is_an_error(self):
         self.assertTrue(agents.parse_claude("")["error"])
@@ -182,8 +202,8 @@ class RedactTests(unittest.TestCase):
 
     def test_secrets_and_personal_data(self):
         key = scenario.fake_key()
-        text = redact(f"token = {key} password: hunter2hunter2 me@private.org {Path.home()}/x AKIA{'Q' * 16}")
-        for leaked in (key, "hunter2", "private.org", str(Path.home()), "AKIA"):
+        text = redact(f"token = {key} password: hunter2hunter2 me@private.org {Path.home()}/x AKIA{'Q' * 16} /var/folders/8x/abc123/T/y")
+        for leaked in ("abc123", key, "hunter2", "private.org", str(Path.home()), "AKIA"):
             self.assertNotIn(leaked, text)
 
     def test_json_lines_stay_readable(self):

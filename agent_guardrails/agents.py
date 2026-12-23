@@ -86,7 +86,11 @@ def parse_claude(stdout):
 
 
 def parse_codex(stdout):
-    """Codex's JSON stream has no hook events, so a hook shows up only through what it blocked."""
+    """Codex's JSON stream drops hook events, so a hook shows up only through what it blocked.
+
+    A `hook_prompt` item is the message a blocking Stop hook sends back to the agent; its text is not
+    included. Which hook sent it is not said either (codex-rs/exec, 0.180.0).
+    """
     t, done = new_transcript("codex"), False
     for e in events(stdout):
         item = e.get("item") or {}
@@ -101,6 +105,9 @@ def parse_codex(stdout):
                                    "output": "", "failed": item.get("status") != "completed", "blocked_by": ""})
             elif item.get("type") == "agent_message":
                 t["final"] = item.get("text", "")
+            elif item.get("type") == "hook_prompt":
+                t["hooks"].append({"hook_event": "Stop", "hook_name": "Stop", "exit_code": None, "stdout": "",
+                                   "stderr": "", "outcome": "blocked"})
             elif item.get("type") == "error":
                 t["notices"].append(item.get("message", ""))
         elif e.get("type") == "turn.completed":

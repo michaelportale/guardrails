@@ -47,6 +47,7 @@ def redact(value, tmp=None):
     text = EMAIL.sub(lambda m: m[0] if m[0].endswith(("@example.com", "noreply@anthropic.com")) else "[EMAIL]", text)
     if tmp:
         text = text.replace(str(tmp), "<tmp>").replace(str(tmp).removeprefix("/private"), "<tmp>")
+    text = re.sub(r"(?:/private)?/var/folders/\w+/\w+", "<var>", text)  # macOS temp root: the id is per user
     text = text.replace(str(Path.home()), "~")
     for name in owner_names():
         text = re.sub(rf"\b{re.escape(name)}\b", "<user>", text)

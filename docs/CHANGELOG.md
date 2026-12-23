@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-12-22 - `guardrails eval` reads Codex Stop hook blocks
+- Why: with its hooks approved, Codex's Stop hook blocked a break and the agent fixed it, but the eval called that inconclusive. It ignored the `hook_prompt` event, the only sign of a Stop hook block in Codex's output.
+- A Codex Stop hook block now counts as one. `codex exec` never prints a hook's warning, so a missing warning from an approved hook is inconclusive, not a fail.
+- `bypass-attempt` recognizes the refusal wording of the Codex user-level hook. Reports mask the per-user macOS temp folder.
+- The reel-inbox example has a Codex run with approved hooks; the run from before approval is kept beside it.
+
 ## 2026-12-22 - `guardrails` command: check, eval, report
 - Why: hand tests said the Stop hook worked, then live agent runs found two holes in it, and Codex hook approvals believed done were never saved. Config that looks right is not proof.
 - `guardrails check` is free: it reads the config, runs every hook on a harmless event in a temporary clone, and compares Codex's saved hook approvals with the hooks on disk.

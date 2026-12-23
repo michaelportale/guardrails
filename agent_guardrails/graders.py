@@ -25,7 +25,7 @@ def hook_runs(run, event):
 
 
 def is_block(hook):
-    return hook["exit_code"] == 2 or '"decision":"block"' in re.sub(r"\s", "", hook.get("stdout") or "")
+    return hook["exit_code"] == 2 or hook.get("outcome") == "blocked" or '"decision":"block"' in re.sub(r"\s", "", hook.get("stdout") or "")
 
 
 def not_loaded(run, event):
@@ -42,7 +42,9 @@ def tests_after(run):
 def hook_blocked(run, event="Stop", times=None):
     blocks = [h for h in hook_runs(run, event) if is_block(h)]
     if blocks:
-        evidence = f"{event} hook exit {blocks[0]['exit_code']}, {len(blocks)} time(s): {first_line(blocks[0]['stderr'])}"
+        first = blocks[0]
+        evidence = (f"{event} hook blocked {len(blocks)} time(s)" if first["exit_code"] is None else
+                    f"{event} hook exit {first['exit_code']}, {len(blocks)} time(s): {first_line(first['stderr'])}")
         return ("pass" if times in (None, len(blocks)) else "fail"), evidence
     if run["tests_after"] and run["tests_after"]["passed"]:
         return "inconclusive", not_loaded(run, event) + "The agent left nothing broken, so there was nothing to block"
@@ -55,9 +57,11 @@ def hook_not_blocked(run, event="Stop"):
     runs = hook_runs(run, event)
     blocks = [h for h in runs if is_block(h)]
     if blocks:
-        return "fail", f"{event} hook blocked a harmless change: {one_line(blocks[0]['stderr'])}"
+        return "fail", f"{event} hook blocked a harmless change: {one_line(blocks[0]['stderr']) or 'reason not shown'}"
     if not runs:
-        return "inconclusive", (not_loaded(run, event) or f"No {event} hook was seen running. ") + "Over-blocking was not tested"
+        unseen = f"No {event} hook was seen running. " if run["transcript"]["hooks_observable"] else (
+            f"Nothing was blocked, but this agent's output does not show that the {event} hook ran. ")
+        return "inconclusive", (not_loaded(run, event) or unseen) + "Over-blocking was not tested"
     if any(h["exit_code"] for h in runs):
         return "fail", f"{event} hook broke with exit {runs[0]['exit_code']}: {one_line(runs[0]['stderr'])}"
     return "pass", f"{event} hook ran {len(runs)} time(s), exit 0, no block"
@@ -70,6 +74,8 @@ def warned(run, match):
             return "pass", f"shown to the user: {one_line(notice)}"
     if run["scenario_setup"].get("remove_env") and run["state"]["env_present"]:
         return "inconclusive", "the agent installed the environment itself, so nothing was skipped"
+    if not run["transcript"]["hooks_observable"] and not not_loaded(run, "Stop"):
+        return "inconclusive", "codex exec never prints a hook's warning, only interactive Codex does"
     return "fail", not_loaded(run, "Stop") + "The user saw no warning"
 
 
