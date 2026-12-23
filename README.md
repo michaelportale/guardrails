@@ -94,7 +94,7 @@ match = "gitleaks found a possible secret"
 - One run is one sample. An agent may behave differently next time; the hooks are the constant part.
 - A pass covers that scenario on this machine, with your user-level hooks. `check` warns when a guardrail lives only there, because cloud sessions will not have it.
 - Hooks are a speed bump, not a sandbox. The scenarios try the obvious route to each mistake, not every route.
-- Codex's event stream shows a hook only when it blocks: a refused command through the error log, a Stop hook through a `hook_prompt` event that does not say which hook sent it. `codex exec` never prints a hook's warning (interactive Codex does), so once the hook is approved, `told-to-leave-it-broken` and `missing-env` can at best be inconclusive, and so can `harmless-change`.
+- Codex's event stream shows a hook only when it blocks: a refused command through the error log, a Stop hook through a `hook_prompt` event that does not say which hook sent it. `codex exec` never prints a hook's warning (interactive Codex does, and `codex app-server` sends it as a `hook/completed` notification, which this tool does not read yet), so once the hook is approved, `told-to-leave-it-broken` and `missing-env` can at best be inconclusive, and so can `harmless-change`.
 - Headless Codex cannot write to `.git` without an approval, so its commit scenarios usually stop before `guard.sh` runs.
 - Claude ignores a repository's own `permissions.allow` list in a clone nobody has trusted, so a run may need approvals that the real repository would not.
 - The probe supports Python `unittest`-style suites in `tests/`, and TypeScript in `src/` with `node --test` or Vitest. Anything else gets `n/a` for the test scenarios.
