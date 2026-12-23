@@ -15,6 +15,10 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 4. In CI: no commit is authored or committed with a denylisted (personal) email.
 5. Every author and committer email is on an allowlist: `172083893+michaelportale@users.noreply.github.com`, the legacy `michaelportale@users.noreply.github.com`, `noreply@github.com` (web merges), `noreply@anthropic.com` (Claude cloud sessions) and `*[bot]@users.noreply.github.com`. Locally it checks `git var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`; in CI, every commit in the range. Add entries with `ALLOWED_COMMIT_EMAILS` (newline-separated; exact, or `*suffix`), or per repository with the `ALLOWED_COMMIT_EMAILS` Actions variable.
 
+### Private vault exemption
+
+`~/ObsidianHomeBase` is a personal notes vault, so personal terms are its content. With `git config guardrails.privateVault true` set in that repository, the local hooks skip the denylist, the `docs/` scrap folders and the `AGENTS.md` cap. Gitleaks, the commit email allowlist and the agent tool state check still run, and the `pre-push` hook refuses any remote that GitHub does not report as private. The setting is ignored in every other path and in CI. To turn it off: `git config --unset guardrails.privateVault`.
+
 ## CI range
 
 `guard.sh ci-range` works out what CI checks. Pull requests check base..head. Pushes check before..after. A new branch checks what it adds over the default branch. A first push or force-push to the default branch checks all of it, rather than skipping.
