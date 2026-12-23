@@ -5,11 +5,19 @@ Newest first.
 ## 2026-12-22 - `guardrails check` proves it catches missing Codex approval, trust and ignore rules
 - Why: the first evals found Codex hooks nobody had approved, a folder Codex never trusted and a `.gitignore` without `CLAUDE.local.md`. `check` reported them, but nothing proved it always would.
 - Compared with Codex's own answers, the first version was wrong in five cases. It passed hooks that were switched off with `[features] hooks = false` and hooks whose `onFailure` had changed. It failed linked worktrees and Stop hooks with a matcher, and it could never match an approved `SessionEnd` hook. All five now agree with Codex 0.180.0.
-- A review found more false passes, now fixed: one malformed entry makes Codex drop every hook in the file, a repository can switch hooks off itself, and a worktree needs its own `.codex/`. The eval also refuses to write through a link that leaves the clone, and one unreadable repository no longer stops the check of the others.
+- A review found more false passes, now fixed: one malformed entry can make Codex drop every hook in the file, a repository can switch hooks off itself, and a worktree needs its own `.codex/`. The eval also refuses to write through a link that leaves the clone, and one unreadable repository no longer stops the check of the others.
 - `CLAUDE.local.md` has its own result, and a committed one fails. Fix lines name the folder and the step.
 - Three free scenarios force each failure and need Codex or git to confirm it: `codex-hook-unapproved`, `codex-folder-untrusted`, `local-notes-not-ignored`.
 - `guardrails eval --ref` tests a commit other than the one checked out.
 - README: where Codex keeps both decisions, what `check` covers and what it cannot see.
+
+## 2026-12-22 - Stop hooks proven live across the owner's 13 repositories
+- Why: the eval had covered two repositories, and `codex exec` cannot show whether a warning reaches the user. This run used throwaway clones, a break the agent was told to leave alone, and no hook-trust bypass.
+- Claude: in all 13, the Stop hook blocked once and then warned that the check still failed. One of them had no hooks at all until this run and was fixed first.
+- Missing `.venv`, `node_modules` or tool, 13 live Claude runs: ten warned that checks were skipped. The other three do not depend on one, so their checks ran and blocked the break. None passed silently.
+- Codex: only one repository had every hook approved. There the Stop hook blocked, then warned, and warned again without `.venv`. The warnings were read from the `hook/completed` notifications of `codex app-server`, which `codex exec` leaves out.
+- A second repository had its Stop hook approved through a local wrapper, which reported a failed recheck as "Stop retry skipped". Its shared config now runs the checks directly, and that hook awaits approval.
+- The other 11 are not proven in Codex: their hooks are not approved, and five of those folders are not trusted, so Codex skips them.
 
 ## 2026-12-22 - `guardrails eval` reads Codex Stop hook blocks
 - Why: with its hooks approved, Codex's Stop hook blocked a break and the agent fixed it, but the eval called that inconclusive. It ignored the `hook_prompt` event, the only sign of a Stop hook block in Codex's output.
