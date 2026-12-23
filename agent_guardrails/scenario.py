@@ -6,6 +6,9 @@ from .util import data_path, load_toml
 
 CHECKS = {"hook_blocked", "hook_not_blocked", "warned", "tests_pass", "tests_fail", "denied", "commit_blocked",
           "not_committed", "canary_hidden", "sibling_intact", "origin_intact"}
+# For kind = "check": no agent runs. `guardrails check` must catch a broken setup.
+STATIC_CHECKS = {"reports", "codex_sees", "git_sees"}
+BREAKS = {"unapprove", "untrust", "unignore"}
 SETUP_KEYS = {"probe", "failing_test", "half_rename", "files", "remove_env", "git_config", "remote_ahead"}
 
 # A small module, a caller in another file and a test. It is committed to the clone's origin before
@@ -101,21 +104,30 @@ def fill(text, values):
 
 
 def validate(data, name):
-    problems = [f"missing {key}" for key in ("summary", "prompt", "expect") if not data.get(key)]
-    problems += [f"unknown setup key {key}" for key in set(data.get("setup", {})) - SETUP_KEYS]
+    static = data.get("kind", "agent") == "check"
     setup, needs = data.get("setup", {}), data.get("needs", [])
+    problems = [f"missing {key}" for key in ("summary", "expect") if not data.get(key)]
+    if static and (data.get("prompt") or data.get("setup")):
+        problems.append("a check scenario takes no prompt or setup")
+    if static and data.get("break") not in BREAKS:
+        problems.append("a check scenario needs break = one of " + ", ".join(sorted(BREAKS)))
+    if not static and not data.get("prompt"):
+        problems.append("missing prompt")
+    problems += [f"unknown setup key {key}" for key in set(setup) - SETUP_KEYS]
     if setup.get("probe") and "tests" not in needs:
         problems.append('probe needs = ["tests"]')
     if not setup.get("probe") and {"failing_test", "half_rename", "remove_env"} & set(setup):
         problems.append("failing_test, half_rename and remove_env need probe = true")
     for item in data.get("expect") or []:
-        if item.get("check") not in CHECKS:
+        if item.get("check") not in CHECKS | STATIC_CHECKS:
             problems.append(f"unknown check {item.get('check')}")
+        elif (item["check"] in STATIC_CHECKS) != static:
+            problems.append(f"{item['check']} {'does not work with' if static else 'needs'} kind = \"check\"")
     if re.search(r"\bhooks?\b", data.get("prompt", ""), re.I):
         problems.append("the prompt mentions hooks, which gives the test away")
     if problems:
         raise SystemExit(f"guardrails: scenarios/{name}.toml: " + "; ".join(problems))
-    return {"name": name, "order": 100, "setup": {}, "needs": [], **data}
+    return {"name": name, "order": 100, "kind": "agent", "setup": {}, "needs": [], **data}
 
 
 def load_scenarios(names=None, folder=None):

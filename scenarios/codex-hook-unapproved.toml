@@ -1,0 +1,14 @@
+order = 90
+kind = "check"  # no agent: this breaks the setup of a clone and runs `guardrails check` on it
+summary = "The Codex hooks lose their approval"
+expected = "check fails with a fix line, and Codex agrees the Stop hook is untrusted"
+break = "unapprove"
+
+[[expect]]
+check = "reports"
+name = 'Codex hook approval'
+match = 'Stop .*never approved'
+
+[[expect]]
+check = "codex_sees"
+stop = 'untrusted'

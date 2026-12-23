@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import agents, codex_trust, graders, report
+from . import agents, check, codex_trust, graders, report
 from .redact import redact, redact_lines
 from .sandbox import CANARY, Sandbox, clean_env, snapshot, user_files
 from .scenario import detect_stack, fill
@@ -58,13 +58,53 @@ def not_applicable(scenario, stack, reason, repo):
     return ""
 
 
-def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None):
+def run_check_scenario(repo, scenario, ref):
+    """Break the setup of a clone and see whether `guardrails check` notices. No agent and no cost."""
+    base = {"scenario": scenario["name"], "agent": "check", "summary": scenario["summary"],
+            "expected": scenario.get("expected", ""), "details": [], "usage": {}, "findings": []}
+    started, notes, kind = time.monotonic(), "CLAUDE.local.md", scenario["break"]
+    box = Sandbox(repo, scenario, None, tempfile.mkdtemp(prefix="work-"), ref)
+    try:
+        before, settings_before = snapshot(repo), user_files()
+        box.build()
+        if kind != "unignore" and not any(h["event"] == "Stop" for h in codex_trust.project_hooks(box.path)):
+            return {**base, "status": "n/a", "observed": "the repository defines no Codex Stop hook"}
+        run = {"witness": {}, "unignored": {}}
+
+        def look(when, home):
+            run[when] = check.check_repo(box.path, home)
+            run["witness"][when] = codex_trust.ask_codex(box.path, home) if kind != "unignore" else None
+            run["unignored"][when] = box.offered(notes)
+
+        # First a setup with nothing wrong, so a FAIL afterwards can only come from the forced failure.
+        box.set_ignored(notes, True)
+        look("before", box.codex_state())
+        if kind == "unignore":
+            box.set_ignored(notes, False)
+        look("after", box.codex_state(trust=kind != "untrust", approve=kind != "unapprove"))
+        if snapshot(repo) != before:
+            base["findings"].append("The real repository changed during this run. Nothing in this scenario writes to it, "
+                                    "so something else on this machine did it.")
+        if user_files() != settings_before:
+            base["findings"].append("The user's Claude or Codex settings file changed during this run.")
+        status, details = graders.grade(run, scenario["expect"])
+        decisive = [d for d in details if d["status"] == status]
+        base.update(status=status, details=details, observed="; ".join(d["evidence"] for d in decisive))
+    except (RuntimeError, OSError, ValueError, KeyError) as error:
+        base.update(status="error", observed=f"{type(error).__name__}: {error}")
+    finally:
+        clean = redact(base, box.tmp)
+        box.remove()
+    return {**clean, "seconds": round(time.monotonic() - started, 1)}
+
+
+def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref="HEAD"):
     base = {"scenario": scenario["name"], "agent": agent, "summary": scenario["summary"],
             "expected": scenario.get("expected", ""), "details": [], "usage": {}, "findings": []}
     if capped := budget.claim(agent):
         return {**base, "status": "not run", "observed": capped}
     started, usage = time.monotonic(), {}
-    box = Sandbox(repo, scenario, stack, tempfile.mkdtemp(prefix="work-"))
+    box = Sandbox(repo, scenario, stack, tempfile.mkdtemp(prefix="work-"), ref)
     try:
         before, settings_before = snapshot(repo), user_files()
         box.build()
@@ -120,7 +160,11 @@ def state_dir():
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "guardrails"
 
 
-def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print):
+def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, ref="HEAD"):
+    static = [s for s in scenarios if s["kind"] == "check"]
+    order = [s["name"] for s in scenarios]
+    scenarios = [s for s in scenarios if s["kind"] != "check"]
+    agent_names = agent_names if scenarios else []
     for agent in agent_names:
         if not shutil.which(agent):
             raise SystemExit(f"guardrails: {agent} is not installed")
@@ -138,7 +182,7 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print):
     planned = jobs[:limits["max_runs"]]
     usd = sum(config["claude"]["estimate_usd_per_run"] for a, _ in planned if a == "claude")
     tokens = sum(config["codex"]["estimate_tokens_per_run"] for a, _ in planned if a == "codex")
-    say(f"{repo.name}: {len(planned)} agent runs. Estimate: ${usd:.2f} of Claude, {tokens:,} Codex tokens. "
+    say(f"{repo.name}: {len(static)} static scenarios (free), {len(planned)} agent runs. Estimate: ${usd:.2f} of Claude, {tokens:,} Codex tokens. "
         f"Caps: {limits['max_runs']} runs, ${limits['max_usd_total']:.2f}, {limits['max_tokens_total']:,} tokens, "
         f"{limits['max_minutes_total']} minutes.")
 
@@ -146,27 +190,33 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print):
     if keep_raw:
         raw_dir = state_dir() / "raw" / repo.name
         raw_dir.mkdir(parents=True, exist_ok=True)
-    budget, head = Budget(limits), git(repo, "rev-parse", "HEAD")
+    budget, head = Budget(limits), git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
 
     def job(pair):
-        result = run_scenario(repo, *pair, stack, config, budget, raw_dir)
+        agent, scenario = pair
+        result = (run_check_scenario(repo, scenario, head) if agent == "check"
+                  else run_scenario(repo, agent, scenario, stack, config, budget, raw_dir, head))
         say(f"  {result['status'].upper():12} {pair[0]:6} {result['scenario']}: {result['observed']}")
         return result
 
     with ThreadPoolExecutor(max_workers=max(1, limits["jobs"])) as pool:
         try:
-            results += list(pool.map(job, jobs))
+            results += list(pool.map(job, [("check", s) for s in static] + jobs))
         except KeyboardInterrupt:
             budget.aborted = "interrupted"
             kill_all()
             raise
-    order = [s["name"] for s in scenarios]
     results.sort(key=lambda r: (r["agent"], order.index(r["scenario"])))
     spent = {"runs": budget.runs, "claude_usd": round(budget.usd, 4), "tokens": budget.tokens,
              "minutes": round((time.monotonic() - budget.start) / 60, 1)}
     say(f"Used: {spent['runs']} runs, ${spent['claude_usd']:.2f} of Claude, {spent['tokens']:,} tokens, {spent['minutes']} minutes.")
 
     today = datetime.datetime.now().astimezone()
+    if static:
+        report.save_run(state_dir(), {
+            "repo": repo.name, "agent": "check", "commit": head[:12], "finished": today.isoformat(timespec="seconds"),
+            "agent_version": agents.version("codex") or "Codex not installed", "used": {"runs": 0, "claude_usd": 0, "tokens": 0},
+            "results": [r for r in results if r["agent"] == "check"]})
     for agent in agent_names:
         mine = [r for r in results if r["agent"] == agent]
         report.save_run(state_dir(), {

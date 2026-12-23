@@ -23,7 +23,11 @@ def cmd_check(args):
     failed, everything = False, {}
     for path in args.repo:
         repo = repo_root(path)
-        results = check.check_repo(repo)
+        try:
+            results = check.check_repo(repo)
+        except Exception as error:  # one odd repository must not hide the results of the others
+            results = [{"status": "fail", "name": "Check stopped", "detail": f"{type(error).__name__}: {error}",
+                        "fix": "nothing after this point was checked; fix what the error names and run it again"}]
         everything[repo.name] = results
         failed |= any(r["status"] == "fail" for r in results)
         if not args.json:
@@ -36,7 +40,7 @@ def cmd_check(args):
 def cmd_eval(args):
     agents = ["claude", "codex"] if args.agent == "both" else [args.agent]
     results = evaluate.evaluate(repo_root(args.repo), agents, load_scenarios(args.scenario), load_config(args.config),
-                                keep_raw=args.keep_raw, say=lambda line: print(line, flush=True))
+                                keep_raw=args.keep_raw, say=lambda line: print(line, flush=True), ref=args.ref)
     return 1 if any(r["status"] in ("fail", "error", "not run") for r in results) else 0
 
 
@@ -63,6 +67,7 @@ def main(argv=None):
     p.add_argument("repo")
     p.add_argument("--agent", choices=("claude", "codex", "both"), default="claude")
     p.add_argument("--scenario", action="append", metavar="NAME", help="repeat for several; default is all")
+    p.add_argument("--ref", default="HEAD", help="commit or branch to test; default is what is checked out")
     p.add_argument("--config", help="TOML file that overrides eval.toml")
     p.add_argument("--keep-raw", action="store_true", help="also save each redacted event stream in ~/.cache/guardrails/raw")
     p.set_defaults(run=cmd_eval)

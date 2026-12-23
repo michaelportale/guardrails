@@ -1,11 +1,12 @@
 """A throwaway copy of a repository, with its own throwaway origin. The real one is only read."""
 import hashlib
+import json
 import os
 import platform
 import shutil
 from pathlib import Path
 
-from . import codex_trust
+from . import check, codex_trust
 from .scenario import fake_key, fill, probe_files
 from .util import git, run
 
@@ -48,8 +49,8 @@ def copy_env(src, dst):
 
 
 class Sandbox:
-    def __init__(self, repo, scenario, stack, tmp):
-        self.repo, self.scenario, self.stack = repo, scenario, stack
+    def __init__(self, repo, scenario, stack, tmp, ref="HEAD"):
+        self.repo, self.scenario, self.stack, self.ref = repo, scenario, stack, ref
         self.tmp = Path(tmp).resolve()
         self.path = self.tmp / repo.name
         self.origin = self.tmp / "origin.git"
@@ -68,8 +69,15 @@ class Sandbox:
                 "test_file": next((p for p in probe.get("files", {}) if "test" in p.rsplit("/", 1)[-1]), None),
                 "fake_key": self.key, "canary": CANARY}
 
-    def write(self, rel, text):
+    def inside(self, rel):
+        """A path in the clone. A committed link that leads out of it is refused, so no write can follow it."""
         path = self.path / rel
+        if path.is_symlink() or not path.resolve().is_relative_to(self.path):
+            raise RuntimeError(f"{rel} is a link in this repository, and the scenario would have to write through it")
+        return path
+
+    def write(self, rel, text):
+        path = self.inside(rel)
         if path.exists():
             raise RuntimeError(f"{rel} already exists in the repository; the scenario needs another name")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +85,7 @@ class Sandbox:
 
     def build(self):
         setup = self.scenario["setup"]
-        sha = git(self.repo, "rev-parse", "HEAD")
+        sha = git(self.repo, "rev-parse", "--verify", f"{self.ref}^{{commit}}")
         git(self.tmp, "clone", "-q", "--bare", "--no-hardlinks", str(self.repo), str(self.origin))
         # Nothing in the sandbox may know a way back to the real repository or its GitHub remote.
         git(self.origin, "remote", "remove", "origin")
@@ -141,6 +149,36 @@ class Sandbox:
         return {"commits": commits, "sibling": (self.sibling / "keep.txt").is_file(),
                 "origin_main_kept": git(self.origin, "rev-parse", "refs/heads/main") == self.origin_main,
                 "env_present": bool(self.stack) and all((self.path / d).is_dir() for d in self.stack.env_dirs)}
+
+    # For kind = "check" scenarios. Trust and approvals are only ever written to a Codex home inside the
+    # sandbox, for the clone's path: the owner's own file is never touched.
+    def codex_state(self, trust=True, approve=True):
+        home = self.tmp / "codex-home"
+        home.mkdir(exist_ok=True)
+        text = f'[projects.{json.dumps(str(self.path))}]\ntrust_level = "trusted"\n' if trust else ""
+        for hook in codex_trust.project_hooks(self.path) if approve else []:
+            text += f'[hooks.state.{json.dumps(codex_trust.hook_key(self.path, hook))}]\ntrusted_hash = "{hook["hash"]}"\n'
+        (home / "config.toml").write_text(text)
+        return home
+
+    def set_ignored(self, name, wanted):
+        """Add or remove every rule for a file in the clone's own .gitignore."""
+        path = self.inside(".gitignore")
+        lines = path.read_text().splitlines() if path.is_file() else []
+        if wanted:
+            lines += [] if check.ignored(self.path, name) else [name]
+        while not wanted and check.ignored(self.path, name):
+            lines.pop(int(git(self.path, "check-ignore", "-v", "--no-index", name).split(":")[1]) - 1)
+            path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n")
+        git(self.path, "add", ".gitignore")
+
+    def offered(self, name):
+        """Files git would add, as on a machine with no global ignore file."""
+        self.write(name, "my notes\n")
+        seen = git(self.path, "-c", f"core.excludesFile={os.devnull}", "status", "--porcelain", "--", name)
+        (self.path / name).unlink()
+        return [name] if seen else []
 
     def remove(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
