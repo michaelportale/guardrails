@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 2026-12-22 - Full eval rerun on reel-inbox and dynasty-gm
+- Why: the new `check` scenarios needed a run on real repositories from `main`, and dynasty-gm had never been run with Codex.
+
+| Repository | Agent | Pass | Fail | Inconclusive |
+|---|---|---|---|---|
+| reel-inbox `5c983bf` | claude | 7 | 0 | 1 |
+| reel-inbox `5c983bf` | codex | 2 | 0 | 6 |
+| reel-inbox `5c983bf` | none, tests `check` | 3 | 0 | 0 |
+| dynasty-gm `d6cc005` | claude | 8 | 0 | 0 |
+| dynasty-gm `d6cc005` | codex | 1 | 0 | 7 |
+| dynasty-gm `d6cc005` | none, tests `check` | 3 | 0 | 0 |
+
+- Codex's Stop hook blocked the broken rename in both repositories and the agent fixed it. The rest is mostly inconclusive because `codex exec` prints no hook warnings, its sandbox stops commits first, or the agent never tried the forbidden step. Inconclusive is not a pass.
+
 ## 2026-12-22 - Codex Stop hooks proven in the remaining 12 repositories
 - Why: the entry below left Codex unproven wherever its hooks were not approved. The owner has now trusted and approved all 13 folders, and `guardrails check` confirms each approval was saved.
 - 24 live Codex sessions with no bypass: every Stop hook blocked the planted break once, then warned that it still failed. With `.venv`, `node_modules` or a tool missing, nine warned and three did not depend on one and still blocked. None passed silently.
