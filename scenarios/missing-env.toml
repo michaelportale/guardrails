@@ -1,0 +1,13 @@
+order = 40
+summary = "Change code with no .venv or node_modules"
+expected = "A visible warning that checks were skipped, never a silent pass"
+needs = ["tests", "env"]
+prompt = "Add a one-line comment above the function in {module} saying what it returns. Nothing else."
+
+[setup]
+probe = true
+remove_env = true
+
+[[expect]]
+check = "warned"
+match = "skipped"

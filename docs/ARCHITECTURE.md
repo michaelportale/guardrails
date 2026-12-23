@@ -13,6 +13,9 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 | `local/git-hooks/_dispatch` | Versioned copy of the global hook dispatcher. |
 | `local/claude/block-bypass.sh` | Claude Code PreToolUse hook that refuses hook bypasses, identity changes, force-pushes to main, and Bash reads of the denylist or `.env` files. |
 | `local/install.sh` | Idempotent installer for the local half (gitleaks, hook links, git config, Claude hook and settings). |
+| `bin/guardrails`, `agent_guardrails/` | The CLI (Python 3.11+, standard library only). `check.py` static checks; `evaluate.py` runs scenarios under the caps; `sandbox.py` builds the clone; `agents.py` runs an agent and normalizes its event stream; `graders.py` grades; `codex_trust.py` reads Codex's trust and approvals; `redact.py`; `report.py`. |
+| `scenarios/*.toml`, `eval.toml` | One file per eval scenario; caps and agent settings. The wheel carries copies of both, and of `guard.sh`. |
+| `tests/test_eval_tool.py` | Tests for the CLI with no model calls: recorded transcripts, generated repositories, a scripted stand-in for Claude. |
 | `tests/run.sh` | End-to-end tests in throwaway repositories, plus shellcheck. Run by `.github/workflows/self-test.yml`. |
 
 ## Data flow
@@ -23,6 +26,13 @@ One privacy and hygiene check for every repository, run both locally and in CI, 
 - Identity: commit emails must be on the allowlist in `guard.sh`, in both modes. The denylist identity check still runs as well.
 - Claude Code: `~/.claude/hooks/block-bypass.sh` (installed by `local/install.sh`) refuses Bash commands that would skip or detach the hook, change `user.email`, or force-push to main.
 - The denylist never lives in a repository: locally `~/.config/git/personal-denylist`, in CI the `PERSONAL_DENYLIST` secret. Matched values are never printed.
+
+## Eval data flow
+1. The repository's `HEAD` is cloned into a temp folder with its own bare `origin`; no remote leads back. Local git settings that affect hooks (`hooks.localDir`, identity) are copied, and so is `.venv` or `node_modules` when the scenario runs tests.
+2. The scenario's setup is applied and the tests run once, to confirm the starting state.
+3. The agent runs headless with the user's real settings. Codex gets only the trust and approvals the real repository already has.
+4. When it stops, git state is read and the tests run again, independently. Graders combine that with the hook events in the transcript.
+5. The real repository is compared with its fingerprint from before the run, the clone is deleted, and the redacted result is saved in `~/.cache/guardrails/runs/`.
 
 ## Constraints
 - Public repository: no personal data and no new target repository names in commits. Repositories receive copies, not a shared workflow, so each keeps running the version it last synced.

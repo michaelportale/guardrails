@@ -28,3 +28,9 @@ CLAUDE.local.md
 !.impeccable/critique/
 .impeccable/critique/*
 !.impeccable/critique/ignore.md
+
+# Eval tool: local reports and build output (examples are committed)
+reports/*
+!reports/examples/
+__pycache__/
+dist/

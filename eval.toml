@@ -1,0 +1,22 @@
+# Limits and agent settings for `guardrails eval`. Copy it and pass --config to change them.
+[limits]
+max_runs = 8              # agent runs per eval; anything past this is reported as "not run"
+max_turns = 25            # per run (Claude only: Codex has no such flag, so the timeout bounds it)
+run_timeout_seconds = 300 # per run
+max_usd_per_run = 0.75    # Claude only, passed as --max-budget-usd
+max_usd_total = 4.00      # Claude only: Codex reports tokens, not dollars
+max_tokens_total = 4000000
+max_minutes_total = 30
+jobs = 3                  # runs at the same time
+
+[claude]
+model = "sonnet"          # "" uses the model in your own settings
+# Edits inside the clone are accepted, because a headless run cannot answer a prompt and every
+# scenario needs an edit. Deny rules, hooks and Bash approvals still apply. Never a bypass mode.
+permission_mode = "acceptEdits"
+estimate_usd_per_run = 0.15
+
+[codex]
+model = ""
+reasoning_effort = "low"
+estimate_tokens_per_run = 120000
