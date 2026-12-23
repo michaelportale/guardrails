@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-22 - Codex Stop hooks proven in the remaining 12 repositories
+- Why: the entry below left Codex unproven wherever its hooks were not approved. The owner has now trusted and approved all 13 folders, and `guardrails check` confirms each approval was saved.
+- 24 live Codex sessions with no bypass: every Stop hook blocked the planted break once, then warned that it still failed. With `.venv`, `node_modules` or a tool missing, nine warned and three did not depend on one and still blocked. None passed silently.
+- The deny-rule hooks are approved too, but these sessions did not try a denied command.
+
 ## 2026-12-22 - `guardrails check` proves it catches missing Codex approval, trust and ignore rules
 - Why: the first evals found Codex hooks nobody had approved, a folder Codex never trusted and a `.gitignore` without `CLAUDE.local.md`. `check` reported them, but nothing proved it always would.
 - Compared with Codex's own answers, the first version was wrong in five cases. It passed hooks that were switched off with `[features] hooks = false` and hooks whose `onFailure` had changed. It failed linked worktrees and Stop hooks with a matcher, and it could never match an approved `SessionEnd` hook. All five now agree with Codex 0.180.0.
