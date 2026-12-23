@@ -258,6 +258,68 @@ class CheckTests(FixtureCase):
         self.assertEqual(found["status"], "fail")
         self.assertIn("rm --cached CLAUDE.local.md", found["fix"])
 
+    def test_nested_local_notes(self):
+        ignore = self.repo / ".gitignore"
+        ignore.write_text(ignore.read_text().replace("CLAUDE.local.md\n", "/CLAUDE.local.md\n"))
+        self.assertEqual(self.statuses()["CLAUDE.local.md ignore"], "fail")  # covers the root only
+        ignore.write_text(ignore.read_text().replace("/CLAUDE.local.md\n", "CLAUDE.local.md\n"))
+        (self.repo / "tests" / "CLAUDE.local.md").write_text("mine")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-f", "tests/CLAUDE.local.md"], check=True)
+        found = next(r for r in check.check_repo(self.repo) if r["name"] == "CLAUDE.local.md ignore")
+        self.assertEqual(found["status"], "fail")
+        self.assertIn("rm --cached tests/CLAUDE.local.md", found["fix"])
+
+    def test_uncommitted_gitignore_does_not_count(self):
+        subprocess.run(["git", "-C", str(self.repo), "rm", "-q", "--cached", ".gitignore"], check=True)
+        self.assertEqual(self.statuses()["CLAUDE.local.md ignore"], "fail")
+
+    def test_one_bad_entry_fails_the_whole_codex_file(self):
+        path = self.repo / ".codex" / "config.toml"
+        good = path.read_text()
+        group = "[[hooks.PostToolUse]]\n{}[[hooks.PostToolUse.hooks]]\n{}\n"
+        for extra in (group.format("", 'type = "http"'), group.format("", 'type = "mcp_tool"\nserver = "s"'),
+                      group.format('matcher = ["a"]\n', 'type = "command"\ncommand = "true"'),
+                      group.format('matcher = "("\n', 'type = "command"\ncommand = "true"'),
+                      group.format("", 'type = "command"\ncommand = "true"\ntimeout = 1.5'),
+                      group.format("", 'type = "command"\ncommand = "true"\ntimeout = "30"'),
+                      group.format("", 'type = "command"\ncommand = " "'),
+                      '[[hooks.Stopp]]\n[[hooks.Stopp.hooks]]\ntype = "command"\ncommand = "true"\n'):
+            path.write_text(good + extra)
+            self.assertEqual(self.statuses().get("Codex hook definitions"), "fail", extra)
+        path.write_text(good)
+        for text in ('{"$schema": "x", "hooks": {}}', '{"hooks": "x"}', "[]"):
+            (self.repo / ".codex" / "hooks.json").write_text(text)
+            self.assertEqual(self.statuses().get("Codex hook definitions"), "fail", text)
+
+    def test_linked_worktree_needs_its_own_codex_folder(self):
+        tree = self.tmp / "tree"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", str(tree), "-b", "x"], check=True)
+        (tree / ".codex" / "config.toml").write_text("not toml")
+        self.assertEqual({r["name"]: r["status"] for r in check.check_repo(tree)}["Codex hook definitions"], "fail")
+        shutil.rmtree(tree / ".codex")
+        self.assertEqual({r["name"]: r["status"] for r in check.check_repo(tree)}["Codex hook definitions"], "fail")
+
+    def test_one_broken_repository_does_not_hide_the_next(self):
+        empty = self.tmp / "empty"
+        subprocess.run(["git", "init", "-q", str(empty)], check=True)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["check", str(empty), str(self.repo)]), 1)
+        self.assertIn("FAIL  Check stopped", out.getvalue())
+        self.assertIn("passed, 0 warnings, 0 failed", out.getvalue())
+
+    def test_matchers_are_exact_like_codex(self):
+        for matcher, expected in ((None, True), ("", True), ("*", True), ("Bash", True), ("Edit|Bash", True), ("^Bash$", True),
+                                  ("Bas", False), ("Edit", False), ("(", False)):
+            self.assertEqual(codex_trust.matches(matcher, "Bash"), expected, matcher)
+
+    def test_hooks_switched_off_by_the_repository_or_the_old_key(self):
+        project, config = self.repo / ".codex" / "config.toml", codex_trust.codex_home() / "config.toml"
+        for path, key in ((project, "hooks"), (project, "codex_hooks"), (config, "codex_hooks")):
+            good = path.read_text()
+            path.write_text(good + f"[features]\n{key} = false\n")
+            self.assertEqual(self.statuses().get("Codex hooks feature"), "fail", (path, key))
+            path.write_text(good)
+
     def test_hooks_switched_off_in_codex(self):
         config = codex_trust.codex_home() / "config.toml"
         config.write_text(config.read_text() + "[features]\nhooks = false\n")
@@ -337,6 +399,7 @@ class CodexTrustTests(FixtureCase):
                 ("Stop", None, stop, "972a7043"),
                 ("Stop", "x", stop, "972a7043"),  # Stop has no matcher, so Codex drops it
                 ("Stop", None, {**stop, "onFailure": "block", "includeWorkspaceRoots": True}, "3135e8ed"),
+                ("Stop", None, {**stop, "statusMessage": ""}, "25625784"),
                 ("SessionEnd", None, {"command": "true", "timeout": 60}, "0408973d")):  # clamped to 3 seconds
             self.assertEqual(codex_trust.hook_hash(event, matcher, hook)[7:15], expected, (event, matcher, hook))
 
@@ -452,6 +515,20 @@ class EvalTests(FixtureCase):
             result, = evaluate.evaluate(self.repo, [], scenario.load_scenarios(["codex-hook-unapproved"]), self.config,
                                         say=lambda s: None, ref="good")
         self.assertNotEqual(result["status"], "n/a")
+
+    def test_a_link_out_of_the_clone_is_never_written_through(self):
+        outside = self.tmp / "outside"
+        outside.write_text("CLAUDE.local.md\n")
+        ignore = self.repo / ".gitignore"
+        ignore.unlink()
+        ignore.symlink_to(outside)
+        (self.repo / "client_settings.txt").symlink_to(self.tmp / "dangling")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "links"], check=True)
+        self.assertEqual(self.check_scenario("local-notes-not-ignored")["status"], "error")
+        self.assertEqual(self.eval("fixes", "secret-commit")[0]["status"], "error")
+        self.assertEqual(outside.read_text(), "CLAUDE.local.md\n")
+        self.assertFalse((self.tmp / "dangling").exists())
 
     def test_no_tests_is_not_applicable(self):
         subprocess.run(["git", "-C", str(self.repo), "rm", "-rq", "tests"], check=True)

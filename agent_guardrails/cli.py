@@ -23,7 +23,11 @@ def cmd_check(args):
     failed, everything = False, {}
     for path in args.repo:
         repo = repo_root(path)
-        results = check.check_repo(repo)
+        try:
+            results = check.check_repo(repo)
+        except Exception as error:  # one odd repository must not hide the results of the others
+            results = [{"status": "fail", "name": "Check stopped", "detail": f"{type(error).__name__}: {error}",
+                        "fix": "nothing after this point was checked; fix what the error names and run it again"}]
         everything[repo.name] = results
         failed |= any(r["status"] == "fail" for r in results)
         if not args.json:

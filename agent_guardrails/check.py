@@ -75,6 +75,8 @@ def make_clone(repo, tmp):
     git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
     for rel in (".codex", ".claude/hooks", ".claude/settings.json"):
         src, dst = repo / rel, clone / rel
+        if not dst.resolve().is_relative_to(clone.resolve()):
+            continue  # a committed link that leaves the repository: never write through it
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
         elif src.is_file():
@@ -106,10 +108,10 @@ def check_files(out, repo):
         out.add("pass", ".gitignore", "covers .work/ and .env*")
 
     notes = "CLAUDE.local.md"
-    if git(repo, "ls-files", "--", notes):
+    if tracked := git(repo, "ls-files", "--", f":(glob)**/{notes}"):
         out.add("fail", f"{notes} ignore", "it is committed, so personal notes are in the repository",
-                f"run git -C {repo} rm --cached {notes}, then add it to .gitignore")
-    elif not ignored(repo, notes):
+                f"run git -C {repo} rm --cached {' '.join(tracked.split())}, then add {notes} to .gitignore")
+    elif not (ignored(repo, notes) and ignored(repo, f"any/folder/{notes}")):
         out.add("fail", f"{notes} ignore", "the repository's .gitignore does not cover it, so personal notes can be "
                 "committed on a machine without a global rule", f"add the line {notes} to {repo}/.gitignore")
     else:
@@ -117,7 +119,9 @@ def check_files(out, repo):
 
 
 def ignored(repo, path):
-    """By the repository's own .gitignore: a global or .git/info/exclude rule does not travel with it."""
+    """By the repository's own committed .gitignore: a global or .git/info/exclude rule does not travel with it."""
+    if not git(repo, "ls-files", "--", ".gitignore"):
+        return False
     code, text, _ = git(repo, "check-ignore", "-v", "--no-index", path, check=False)
     source, _, pattern = (text.split("\t")[0].split(":", 2) + ["", ""])[:3]
     return not code and source == ".gitignore" and not pattern.startswith("!")
@@ -168,7 +172,7 @@ def check_noop(out, clone, hooks):
 def denies(hooks, clone, command):
     """Whether any PreToolUse hook refuses the command, by exit code 2 or by a JSON decision."""
     for event, matcher, hook in hooks:
-        if event == "PreToolUse" and (matcher == "*" or re.search(matcher or "", "Bash")):
+        if event == "PreToolUse" and codex_trust.matches(matcher, "Bash"):
             code, stdout, _ = run_hook(hook, "PreToolUse", clone, command)
             if code == 2 or (not code and re.search(r'"permissionDecision"\s*:\s*"deny"', stdout)):
                 return True
@@ -224,12 +228,12 @@ def check_codex(out, repo, clone, rules, home):
         out.add("fail", ".codex/config.toml", "missing, so Codex has none of the repository's rules",
                 "add PreToolUse and Stop hooks that reuse the Claude scripts")
         return []
-    try:
-        hooks = codex_trust.project_hooks(repo)
-        other = sorted({str(entry[-1].get("type")) for entry in codex_trust.hook_entries(repo)} - {"command"})
-    except ValueError as error:
-        out.add("fail", ".codex hooks", f"does not parse ({error})", "fix the syntax")
-        return []
+    problems = codex_trust.definition_problems(repo)
+    if problems:
+        out.add("fail", "Codex hook definitions", "; ".join(problems) + ". Codex skips the entry, and for most errors every hook in that file",
+                "fix the entry; the format is in the Codex hooks reference")
+    hooks = codex_trust.project_hooks(repo)
+    other = sorted({entry[-1]["type"] for entry in codex_trust.hook_entries(repo)} - {"command"})
     events = {h["event"] for h in hooks}
     absent = [e for e in ("PreToolUse", "Stop") if e not in events]
     if absent:
@@ -260,9 +264,8 @@ def check_codex(out, repo, clone, rules, home):
     if config is None:
         out.add("warn", "Codex trust", "Codex is not set up on this machine, so nothing to verify", "")
         return [("Codex", h["event"], h["command"], h["timeout"]) for h in hooks]
-    if not codex_trust.hooks_enabled(config):
-        out.add("fail", "Codex hooks feature", "switched off for every folder: [features] hooks = false in Codex's config.toml",
-                "remove that line, or run: codex features enable hooks")
+    if off := codex_trust.hooks_off(config, repo):
+        out.add("fail", "Codex hooks feature", f"hooks are switched off: {off}", "remove that line")
     trust = codex_trust.folder_trust(config, repo)
     if trust == "trusted":
         out.add("pass", "Codex folder trust", "trusted")

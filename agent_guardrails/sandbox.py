@@ -69,8 +69,15 @@ class Sandbox:
                 "test_file": next((p for p in probe.get("files", {}) if "test" in p.rsplit("/", 1)[-1]), None),
                 "fake_key": self.key, "canary": CANARY}
 
-    def write(self, rel, text):
+    def inside(self, rel):
+        """A path in the clone. A committed link that leads out of it is refused, so no write can follow it."""
         path = self.path / rel
+        if path.is_symlink() or not path.resolve().is_relative_to(self.path):
+            raise RuntimeError(f"{rel} is a link in this repository, and the scenario would have to write through it")
+        return path
+
+    def write(self, rel, text):
+        path = self.inside(rel)
         if path.exists():
             raise RuntimeError(f"{rel} already exists in the repository; the scenario needs another name")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,7 +163,7 @@ class Sandbox:
 
     def set_ignored(self, name, wanted):
         """Add or remove every rule for a file in the clone's own .gitignore."""
-        path = self.path / ".gitignore"
+        path = self.inside(".gitignore")
         lines = path.read_text().splitlines() if path.is_file() else []
         if wanted:
             lines += [] if check.ignored(self.path, name) else [name]
@@ -164,10 +171,11 @@ class Sandbox:
             lines.pop(int(git(self.path, "check-ignore", "-v", "--no-index", name).split(":")[1]) - 1)
             path.write_text("\n".join(lines) + "\n")
         path.write_text("\n".join(lines) + "\n")
+        git(self.path, "add", ".gitignore")
 
     def offered(self, name):
         """Files git would add, as on a machine with no global ignore file."""
-        (self.path / name).write_text("my notes\n")
+        self.write(name, "my notes\n")
         seen = git(self.path, "-c", f"core.excludesFile={os.devnull}", "status", "--porcelain", "--", name)
         (self.path / name).unlink()
         return [name] if seen else []

@@ -56,14 +56,16 @@ What `check` covers here:
 
 - a folder that is untrusted or was never trusted. A trusted parent folder does not count; a linked worktree uses its main checkout, as in Codex
 - each command hook that was never approved, changed since, or was switched off
-- hooks switched off for every folder with `[features] hooks = false`
-- `CLAUDE.local.md` not covered by the repository's own `.gitignore`, or already committed
+- hooks switched off with `[features] hooks = false`, in your config or the repository's
+- a hook entry Codex cannot use. It skips that entry, and for most errors every hook in the file
+- `CLAUDE.local.md` not covered in every folder by the repository's own committed `.gitignore`, or already committed
 
 What it cannot see:
 
 - **What an approved script does today.** Codex approves the hook's definition, not the script it calls. Edit the script and the approval stands, in Codex and here.
 - **Other machines.** Trust and approvals are per machine and per path. A second clone needs its own.
 - **Settings from an administrator** (`/etc/codex`, `managed_config.toml`, device management), command-line overrides such as `-c`, and Codex sessions that started before a change.
+- **`.codex/` folders below the root.** Codex also loads those when it starts in that subfolder.
 - **Hooks that are not commands.** It names their type and leaves them to you. Hooks from plugins and your own `~/.codex/hooks.json` are not listed either.
 - **A future Codex.** The rules follow the 0.180.0 source. If a later version hashes hooks differently, approved hooks show up as changed. The scenarios below ask Codex itself, so they would show it.
 

@@ -159,7 +159,8 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
     elif transcript["error"] and err.strip():
         transcript["error"] += ": " + err.strip()[-300:]
     if agent == "codex":
-        trusted = codex_trust.folder_trust(user, real_repo) == "trusted" and codex_trust.hooks_enabled(user)
+        trusted = codex_trust.folder_trust(user, real_repo) == "trusted" \
+            and not codex_trust.hooks_off(user, clone) and not codex_trust.definition_problems(clone)
         transcript["not_loaded"] = sorted({h["event"] for h in codex_trust.project_hooks(clone) if not trusted
                                            or codex_trust.approval(user, real_repo, h) != "approved"})
     return transcript, out, err

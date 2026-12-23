@@ -30,6 +30,9 @@ DEFAULT_TIMEOUT = 600
 # Codex drops the matcher of these before it hashes a hook, and caps the timeout of the second group.
 NO_MATCHER = {"PreModelRequest", "PostModelRequest", "UserPromptSubmit", "Stop", "Interrupt"}
 SHORT = {"SessionEnd", "Interrupt"}
+MODEL_EVENTS = {"PreModelRequest", "PostModelRequest"}
+EVENTS = NO_MATCHER | SHORT | {"PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact", "SessionStart",
+                               "SubagentStart", "SubagentStop"}
 CONTEXT_EVENTS = {"PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit", "SubagentStart"}
 DEFAULT_CONTEXT_LIMIT = 2500
 
@@ -54,9 +57,11 @@ def hook_hash(event, matcher, hook):
     timeout = hook.get("timeout")
     timeout = min(max(timeout or 1, 1), 3) if event in SHORT else max(DEFAULT_TIMEOUT if timeout is None else timeout, 1)
     handler = {"type": "command", "command": hook["command"], "timeout": timeout, "async": bool(hook.get("async", False))}
-    for key in ("statusMessage", "onFailure", "includeWorkspaceRoots"):
-        if hook.get(key):
+    for key in ("statusMessage", "onFailure"):
+        if hook.get(key) is not None:
             handler[key] = hook[key]
+    if hook.get("includeWorkspaceRoots"):
+        handler["includeWorkspaceRoots"] = True
     limit = hook.get("additionalContextLimit")
     if event in CONTEXT_EVENTS and limit not in (None, DEFAULT_CONTEXT_LIMIT):
         handler["additionalContextLimit"] = limit
@@ -67,17 +72,115 @@ def hook_hash(event, matcher, hook):
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
-def hook_entries(repo):
-    """Every hook the repository defines for Codex, of any type: (file, event, group index, hook index, group, hook)."""
-    for name in ("hooks.json", "config.toml"):
-        path = main_checkout(repo) / ".codex" / name
-        if not path.is_file():
+def matches(matcher, tool):
+    """Plain names match exactly, anything else is a regular expression, as in Codex and Claude Code."""
+    if matcher in (None, "", "*"):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9_|]+", matcher):
+        return tool in matcher.split("|")
+    try:
+        return bool(re.search(matcher, tool))
+    except re.error:
+        return False
+
+
+def is_int(value):
+    return type(value) is int and value >= 0
+
+
+def is_text(value):
+    return isinstance(value, str)
+
+
+def is_bool(value):
+    return isinstance(value, bool)
+
+
+FIELDS = {"command": is_text, "commandWindows": is_text, "server": is_text, "tool": is_text, "timeout": is_int, "async": is_bool,
+          "statusMessage": is_text, "onFailure": ("continue", "block").__contains__, "includeWorkspaceRoots": is_bool,
+          "additionalContextLimit": is_int, "input": lambda value: isinstance(value, dict)}
+REQUIRED = {"command": ("command",), "mcp_tool": ("server", "tool"), "prompt": (), "agent": ()}
+
+
+def hook_problem(event, hook):
+    if not isinstance(hook, dict) or not is_text(hook.get("type")) or hook["type"] not in REQUIRED:
+        return f"unknown hook type {hook.get('type')!r}" if isinstance(hook, dict) else "a hook is not a table"
+    for key in REQUIRED[hook["type"]]:
+        if not is_text(hook.get(key)) or not hook[key].strip():
+            return f"{hook['type']} hook without {key}"
+    wrong = [key for key, valid in FIELDS.items() if key in hook and not valid(hook[key])]
+    if wrong:
+        return f"bad value for {wrong[0]}"
+    if hook.get("onFailure") == "block" and (hook.get("async") or event in SHORT | MODEL_EVENTS):
+        return "onFailure = block on a hook that cannot block"
+    return ""
+
+
+def read_file(path):
+    """(top-level table, hooks table, what is wrong). Codex skips an entry it cannot use, and for most errors
+    every hook in the file. So anything not understood here is reported, never passed over."""
+    try:
+        data = json.loads(path.read_text()) if path.suffix == ".json" else load_toml(path)
+    except ValueError as error:
+        return {}, {}, [f"does not parse ({error})"]
+    if not isinstance(data, dict):
+        return {}, {}, ["is not a table"]
+    problems = []
+    if path.suffix == ".json":
+        problems += [f"unknown key {key}" for key in sorted(set(data) - {"description", "hooks"})]
+    hooks = data.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return data, {}, problems + ["hooks is not a table"]
+    good = {}
+    for event, groups in hooks.items():
+        if event == "state" and path.suffix == ".toml":
             continue
-        data = json.loads(path.read_text()) if name.endswith(".json") else load_toml(path)
-        for event, groups in (data.get("hooks") or {}).items():
-            for g, group in enumerate(groups if isinstance(groups, list) else []):
+        if event not in EVENTS:
+            problems.append(f"unknown event {event}")
+            continue
+        if not isinstance(groups, list) or not all(isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in groups):
+            problems.append(f"{event} is not a list of hook groups")
+            continue
+        found = []
+        for group in groups:
+            matcher = group.get("matcher")
+            try:
+                if matcher is not None:
+                    re.compile(matcher if matcher != "*" else "")
+            except (re.error, TypeError):
+                found.append(f"bad matcher {matcher!r}")
+            found += filter(None, (hook_problem(event, hook) for hook in group.get("hooks", [])))
+        problems += [f"{event}: {problem}" for problem in found]
+        if not found:
+            good[event] = groups
+    return data, good, problems
+
+
+def hook_files(repo):
+    folder = main_checkout(repo) / ".codex"
+    return [folder / name for name in ("hooks.json", "config.toml") if (folder / name).is_file()]
+
+
+def definition_problems(repo):
+    """Reasons Codex would drop hooks although they are approved."""
+    found = [f".codex/{path.name}: {problem}" for path in hook_files(repo) for problem in read_file(path)[2]]
+    if main_checkout(repo) != Path(repo):
+        # A linked worktree uses the main checkout's hooks, but only if it has a readable .codex/ of its own.
+        own = Path(repo) / ".codex"
+        if not own.is_dir():
+            found.append("this worktree has no .codex/ folder, so Codex loads no hooks in it")
+        elif (own / "config.toml").is_file():
+            found += [f"this worktree's .codex/config.toml: {p}" for p in read_file(own / "config.toml")[2]]
+    return found
+
+
+def hook_entries(repo):
+    """Every well-formed hook, of any type: (file, event, group index, hook index, group, hook)."""
+    for path in hook_files(repo):
+        for event, groups in read_file(path)[1].items():
+            for g, group in enumerate(groups):
                 for h, hook in enumerate(group.get("hooks", [])):
-                    yield f".codex/{name}", event, g, h, group, hook
+                    yield f".codex/{path.name}", event, g, h, group, hook
 
 
 def project_hooks(repo):
@@ -85,7 +188,7 @@ def project_hooks(repo):
     return [{"event": event, "matcher": group.get("matcher"), "command": hook["command"], "file": file,
              "suffix": f"{snake(event)}:{g}:{h}", "timeout": hook.get("timeout", DEFAULT_TIMEOUT),
              "hash": hook_hash(event, group.get("matcher"), hook)}
-            for file, event, g, h, group, hook in hook_entries(repo) if hook.get("type") == "command"]
+            for file, event, g, h, group, hook in hook_entries(repo) if hook["type"] == "command"]
 
 
 def user_config(home=None):
@@ -100,8 +203,19 @@ def folder_trust(config, repo):
     return next(filter(None, levels), None)
 
 
-def hooks_enabled(config):
-    return (config or {}).get("features", {}).get("hooks") is not False
+def hooks_off(config, repo):
+    """Where hooks are switched off, or "". The user's config and the repository's both can; codex_hooks is the old name."""
+    tables = [("Codex's config.toml", config or {})]
+    for folder in dict.fromkeys((Path(repo), main_checkout(repo))):
+        path = folder / ".codex" / "config.toml"
+        if path.is_file():
+            tables.append((f"{path.parent.name}/{path.name}", read_file(path)[0]))
+    for where, table in tables:
+        features = table.get("features")
+        for key in ("hooks", "codex_hooks"):
+            if isinstance(features, dict) and features.get(key) is False:
+                return f"[features] {key} = false in {where}"
+    return ""
 
 
 def ask_codex(cwd, home):
