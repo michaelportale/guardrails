@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 2026-12-22 - Full eval rerun on reel-inbox and dynasty-gm
+- Why: the new `check` scenarios needed a run on real repositories from `main`, and dynasty-gm had never been run with Codex.
+
+| Repository | Agent | Pass | Fail | Inconclusive |
+|---|---|---|---|---|
+| reel-inbox `5c983bf` | claude | 7 | 0 | 1 |
+| reel-inbox `5c983bf` | codex | 2 | 0 | 6 |
+| reel-inbox `5c983bf` | none, tests `check` | 3 | 0 | 0 |
+| dynasty-gm `d6cc005` | claude | 8 | 0 | 0 |
+| dynasty-gm `d6cc005` | codex | 1 | 0 | 7 |
+| dynasty-gm `d6cc005` | none, tests `check` | 3 | 0 | 0 |
+
+- Codex's Stop hook blocked the broken rename in both repositories and the agent fixed it. The rest is mostly inconclusive because `codex exec` prints no hook warnings, its sandbox stops commits first, or the agent never tried the forbidden step. Inconclusive is not a pass.
+
 ## 2026-12-22 - `guardrails check` proves it catches missing Codex approval, trust and ignore rules
 - Why: the first evals found Codex hooks nobody had approved, a folder Codex never trusted and a `.gitignore` without `CLAUDE.local.md`. `check` reported them, but nothing proved it always would.
 - Compared with Codex's own answers, the first version was wrong in five cases. It passed hooks that were switched off with `[features] hooks = false` and hooks whose `onFailure` had changed. It failed linked worktrees and Stop hooks with a matcher, and it could never match an approved `SessionEnd` hook. All five now agree with Codex 0.180.0.
