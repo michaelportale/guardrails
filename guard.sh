@@ -20,6 +20,10 @@
 #   5. Every author/committer email is on the allowlist (staged: `git var`; range: every commit).
 #      Entries are exact or "*suffix", case-insensitive. Extend with $ALLOWED_COMMIT_EMAILS (newline-separated).
 #
+# Private vault: in ~/ObsidianHomeBase only, `git config guardrails.privateVault true` skips checks 2, the docs/
+# scrap folders and the AGENTS.md cap (personal notes are its content). Checks 3 and 5 and agent tool state still
+# apply, and the pre-push hook refuses any remote GitHub does not report as private. Never applies in range mode.
+#
 # Set REQUIRE_DENYLIST=1 to fail when no denylist is available (CI does this).
 set -uo pipefail
 
@@ -61,6 +65,10 @@ if [ "$mode" = ci-range ]; then
   exit 0
 fi
 
+private_vault=0
+if [ "$mode" != range ] && [ "$(git config --local --type=bool --get guardrails.privateVault 2>/dev/null)" = true ] \
+  && [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$HOME/ObsidianHomeBase" 2>/dev/null && pwd -P)" ]; then private_vault=1; fi
+
 # Personal denylist: substring terms in $sub_terms, whole-word ("=term") terms in $word_terms.
 sub_terms=$(mktemp); word_terms=$(mktemp); trap 'rm -f "$sub_terms" "$word_terms"' EXIT
 {
@@ -87,6 +95,7 @@ no_denylist() {
 if [ "$mode" = msg ]; then
   file=${2:-}
   [ -f "$file" ] || { echo "usage: guard.sh msg <commit-message-file>" >&2; exit 2; }
+  [ "$private_vault" = 1 ] && exit 0
   [ "$have_terms" = 1 ] || { no_denylist; exit $?; }
   if [ -n "$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$file" | grep -v '^#' | deny_grep)" ]; then
     red "Blocked: the commit message contains a personal-denylist term (not shown)."
@@ -118,6 +127,7 @@ agent_re='(^|/)(\.cursorrules|\.windsurfrules|NEXT_STEPS\.md|STABILIZATION_CHECK
 # anything a tool generates per run (cache, sessions, screenshots) stays blocked.
 allow_re='^\.claude/|^\.cursor/rules/|^\.agents/skills/|^\.codex/config\.toml$|^\.serena/(project\.yml|\.gitignore)$|^\.impeccable/(config\.json$|design\.json$|surfaces/|live/config\.json$|critique/ignore\.md$)'
 always_re='(^|/)CLAUDE\.local\.md$|^\.claude/(settings\.local\.json$|launch\.json$|worktrees/)|./\.(claude|codex|cursor|serena|impeccable|superpowers|agents|taste-skill|playwright-cli)/|(^|/)\.work/'
+[ "$private_vault" = 1 ] && allow_re="$allow_re|^docs/"
 agent_hits=$({ changed_files | grep -E "$agent_re" | grep -vE "$allow_re"; changed_files | grep -E "$always_re"; } | sort -u)
 if [ -n "$agent_hits" ]; then
   red "Blocked: personal agent files, agent tool state or scrap notes (keep them local, in .work/):"
@@ -126,7 +136,7 @@ if [ -n "$agent_hits" ]; then
   fail=1
 fi
 max=${AGENTS_MD_MAX_LINES:-40}
-if grep -qx 'AGENTS.md' <<<"$(changed_files)"; then
+if [ "$private_vault" = 0 ] && grep -qx 'AGENTS.md' <<<"$(changed_files)"; then
   n=$(agents_md | wc -l | tr -d ' ')
   if [ "$n" -gt "$max" ]; then
     red "Blocked: AGENTS.md is $n lines (max $max). Rules only; scrap goes in .work/, plans in docs/plans/."
@@ -135,7 +145,9 @@ if grep -qx 'AGENTS.md' <<<"$(changed_files)"; then
 fi
 
 # 2) Personal denylist.
-if [ "$have_terms" = 1 ]; then
+if [ "$private_vault" = 1 ]; then
+  echo "guard: private vault, personal denylist skipped" >&2
+elif [ "$have_terms" = 1 ]; then
   pii_hits=$(added_lines | awk '/^\+\+\+ /{f=substr($0,7);next} /^\+/{print f "\t" substr($0,2)}' \
              | deny_grep | cut -f1 | sort -u)
   if [ -n "$pii_hits" ]; then

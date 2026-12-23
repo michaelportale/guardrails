@@ -38,6 +38,15 @@ if [ "$name" = "commit-msg" ] && [ "${PRIVACY_HOOK_SKIP:-0}" != "1" ]; then
   if [ -f "$guard" ] && ! (cd "$top" && bash "$guard" msg "$1"); then exit 1; fi
 fi
 
+# The private vault skips the denylist (see guard.sh), so it may only ever go to a private GitHub repository.
+if [ "$name" = "pre-push" ] && [ "$(git config --local --type=bool --get guardrails.privateVault 2>/dev/null)" = true ]; then
+  repo=$(printf '%s' "${2:-}" | sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')
+  if [ -z "$repo" ] || [ "$(gh repo view "$repo" --json visibility -q .visibility 2>/dev/null)" != PRIVATE ]; then
+    printf '\033[31m%s\033[0m\n' "Blocked: this vault holds personal data and GitHub does not confirm the remote is private." >&2
+    exit 1
+  fi
+fi
+
 # Chain the repo's own hooks.
 common=$(git rev-parse --git-common-dir 2>/dev/null)
 local_dir=$(git config --get hooks.localDir 2>/dev/null || true)

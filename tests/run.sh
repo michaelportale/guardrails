@@ -40,6 +40,8 @@ new_repo() {
 }
 stage() { mkdir -p "$(dirname "$repo/$1")"; printf '%s\n' "$2" > "$repo/$1"; git -C "$repo" add "$1"; }
 staged() { (cd "$repo" && bash "$guard" staged); }
+vault_staged() { (cd "$repo" && PERSONAL_DENYLIST=zzfaketerm bash "$guard" staged); }
+vault_msg() { (cd "$repo" && PERSONAL_DENYLIST=zzfaketerm bash "$guard" msg "$tmp/vaultmsg"); }
 range_all() { (cd "$repo" && bash "$guard" range "" HEAD); }
 
 echo "# guard.sh staged"
@@ -139,6 +141,36 @@ printf 'zebrafixture\n' > "$HOME/.config/git/personal-denylist"
 expect 0 "hook commits once the denylist file exists" git -C "$repo" commit -qm "With list"
 rm -f "$HOME/.config/git/personal-denylist"
 git config --global --unset guardrails.script
+
+echo "# private vault exemption (guardrails.privateVault, fake HOME)"
+vault_repo() {
+  repo="$HOME/ObsidianHomeBase"; rm -rf "$repo"; git init -q "$repo"
+  git -C "$repo" config guardrails.privateVault true
+}
+vault_push() { (cd "$repo" && PATH="$tmp/fakegh:$PATH" bash "$hooks/pre-push" origin "$1" </dev/null); }
+vault_bad_identity() { (cd "$repo" && GIT_AUTHOR_EMAIL=someone@example.com PERSONAL_DENYLIST=zzfaketerm bash "$guard" staged); }
+mkdir -p "$tmp/fakegh"; ln -sf _dispatch "$hooks/pre-push"
+printf '#!/bin/sh\n[ -f "%s/visibility" ] && cat "%s/visibility" || exit 1\n' "$tmp" "$tmp" > "$tmp/fakegh/gh"; chmod +x "$tmp/fakegh/gh"
+vault_repo
+stage note.md "about zzfaketerm"; stage docs/superpowers/plans/a.md "x"; stage AGENTS.md "$(seq 1 60)"
+expect 0 "vault: denylist, docs scrap and AGENTS.md length are skipped" vault_staged
+printf 'zzfaketerm\n' > "$tmp/vaultmsg"
+expect 0 "vault: commit message denylist is skipped" vault_msg
+git -C "$repo" config --unset guardrails.privateVault
+expect 1 "vault path without the setting is still checked" vault_staged
+new_repo; git -C "$repo" config guardrails.privateVault true; stage note.md "about zzfaketerm"
+expect 1 "the setting in any other repository is ignored" vault_staged
+vault_repo; stage .claude/settings.local.json "x"
+expect 1 "vault: agent tool state is still blocked" vault_staged
+vault_repo; stage k.txt "aws_key = \"AKIA$(printf 'Z7Q2M4X5T3W6R2YB')\""
+expect 1 "vault: gitleaks still runs" vault_staged
+vault_repo; stage note.md "x"
+expect 1 "vault: commit identity is still checked" vault_bad_identity
+echo PRIVATE > "$tmp/visibility"; expect 0 "vault: push to a private repository is allowed" vault_push git@github.com:o/vault.git
+echo PUBLIC > "$tmp/visibility"; expect 1 "vault: push to a public repository is refused" vault_push git@github.com:o/vault.git
+rm -f "$tmp/visibility"; expect 1 "vault: push is refused when visibility is unknown" vault_push git@github.com:o/vault.git
+echo PRIVATE > "$tmp/visibility"; expect 1 "vault: push to a non-GitHub remote is refused" vault_push /some/path
+new_repo; echo PUBLIC > "$tmp/visibility"; expect 0 "other repositories push as before" vault_push git@github.com:o/r.git
 
 echo "# commit identity allowlist"
 new_repo; stage a.txt "a"
