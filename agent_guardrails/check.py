@@ -3,6 +3,7 @@
 Hooks are executed, not only read, so everything runs in a throwaway clone. The repository itself is
 only read.
 """
+from collections import Counter
 import json
 import os
 import re
@@ -272,8 +273,15 @@ def check_codex(out, repo, clone, rules, home):
     else:
         out.add("fail", "Codex folder trust", f"{trust or 'never trusted'}: Codex ignores the whole .codex/ folder",
                 f"run codex in {repo} and choose to trust the folder")
-    states = {f"{h['event']} ({h['file']})": codex_trust.approval(config, repo, h) for h in hooks}
-    waiting = [f"{name}: {WHY[state]}" for name, state in states.items() if state != "approved"]
+    labels = Counter((h["event"], h["file"]) for h in hooks)
+    states = [codex_trust.approval(config, repo, hook) for hook in hooks]
+    waiting = []
+    for hook, state in zip(hooks, states):
+        if state == "approved":
+            continue
+        event, file = hook["event"], hook["file"]
+        index = f" [{hook['suffix']}]" if labels[event, file] > 1 else ""
+        waiting.append(f"{event} ({file}){index}: {WHY[state]}")
     if waiting:
         out.add("fail", "Codex hook approval", f"{len(waiting)} of {len(states)} hooks will not run. " + "; ".join(waiting),
                 f"run codex in {repo}, type /hooks, read and approve each one, then run this check again")
@@ -296,15 +304,41 @@ def check_identity(out, repo, clone):
     # Ask guard.sh itself, so its allowlist is not copied here.
     code, ident, _ = git(repo, "var", "GIT_AUTHOR_IDENT", check=False)
     email = m[1] if (m := re.search(r"<([^>]*)>", ident)) else ""
+    name = "Commit identity"
+    if code or not email:
+        out.add("fail", name, "git author identity is missing or unavailable", "check git var GIT_AUTHOR_IDENT")
+        return
     code, script, _ = git(repo, "config", "--global", "--get", "guardrails.script", check=False)
+    if code not in (0, 1):
+        out.add("fail", name, "guard configuration unavailable", "check the global guardrails.script setting")
+        return
     guard = Path(os.path.expanduser(script.strip())) if not code else data_path("guard.sh")
+    if not guard.is_absolute() or not guard.is_file():
+        out.add("fail", name, "missing or invalid guard script", "set guardrails.script to the absolute guard.sh path")
+        return
     env = {**os.environ, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
-    _, _, err = run(["bash", str(guard), "staged"], cwd=clone, env=env)
-    if not email or "identity not on the allowlist" in err:
-        out.add("fail", "Commit identity", "the configured git email is not on guard.sh's allowlist",
-                "git config user.email <your noreply address>")
+    code, _, err = run(["bash", str(guard), "staged"], cwd=clone, env=env)
+    rejected = "identity not on the allowlist" in err
+    receipt = "guard: ok (staged)"
+    if code == 0 and err.strip() == receipt:
+        out.add("pass", name, "guard.sh verified the configured git author email")
+        return
+    if code == 124:
+        reason = "guard timed out"
+    elif code == 127:
+        reason = "could not start Bash or the guard"
+    elif code == 0 or receipt in err:
+        reason = "missing or contradictory guard evidence"
+    elif rejected:
+        out.add("fail", name, "guard.sh rejected the git author email", "git config user.email <your noreply address>")
+        return
+    elif "gitleaks not installed" in err:
+        reason = "gitleaks unavailable"
+    elif code == 1 and "Blocked:" in err:
+        reason = "unrelated guard failure"
     else:
-        out.add("pass", "Commit identity", "the git email is on guard.sh's allowlist")
+        reason = f"guard execution failed (exit {code})"
+    out.add("fail", name, f"author unverified: {reason}", "check guard.sh and its prerequisites, then retry")
 
 
 def check_repo(repo, home=None):
