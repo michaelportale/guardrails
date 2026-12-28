@@ -16,6 +16,9 @@ nothing about it, which is how "approved" hooks were found not to be running.
 The rules here follow the Codex 0.180.0 source (codex-rs/config/src/loader, codex-rs/hooks/src/engine/
 discovery.rs) and were compared with what its app server returns from hooks/list.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 import hashlib
 import json
 import os
@@ -39,6 +42,33 @@ def codex_home():
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
+_observation = ContextVar("project_observation", default=None)
+
+
+@contextmanager
+def observation():
+    """Share project metadata only during one read, never across checks or scenario edits."""
+    token = _observation.set({})
+    try:
+        yield
+    finally:
+        _observation.reset(token)
+
+
+def observed(read):
+    @wraps(read)
+    def lookup(path):
+        cache = _observation.get()
+        if cache is None:
+            return read(path)
+        key = read, path
+        if key not in cache:
+            cache[key] = read(path)
+        return cache[key]
+    return lookup
+
+
+@observed
 def main_checkout(repo):
     """Codex takes the hooks, their approvals and a missing trust entry of a linked worktree from the
     main checkout. For any other repository this is the repository itself."""
@@ -116,6 +146,7 @@ def hook_problem(event, hook):
     return ""
 
 
+@observed
 def read_file(path):
     """(top-level table, hooks table, what is wrong). Codex skips an entry it cannot use, and for most errors
     every hook in the file. So anything not understood here is reported, never passed over."""
@@ -158,6 +189,7 @@ def read_file(path):
     return data, good, problems
 
 
+@observed
 def hook_files(repo):
     folder = main_checkout(repo) / ".codex"
     return [folder / name for name in ("hooks.json", "config.toml") if (folder / name).is_file()]

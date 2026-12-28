@@ -225,8 +225,8 @@ class Sandbox:
         lines = path.read_text().splitlines() if path.is_file() else []
         if wanted:
             lines += [] if check.ignored(self.path, name) else [name]
-        while not wanted and check.ignored(self.path, name):
-            lines.pop(int(git(self.path, "check-ignore", "-v", "--no-index", name).split(":")[1]) - 1)
+        while not wanted and (line := check.ignored_lines(self.path, [name]).get(name)):
+            lines.pop(line - 1)
             path.write_text("\n".join(lines) + "\n")
         path.write_text("\n".join(lines) + "\n")
         git(self.path, "add", ".gitignore")

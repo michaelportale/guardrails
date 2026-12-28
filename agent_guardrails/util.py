@@ -121,12 +121,12 @@ def kill_all():
         kill(process)
 
 
-def git(repo, *args, check=True, env=None):
+def git(repo, *args, check=True, env=None, stdin=""):
     # GIT_OPTIONAL_LOCKS=0 keeps `git status` from rewriting the index of a repository we only read.
     env = {**(child_env("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_NAME",
                       "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME", "EMAIL") if env is None else env),
            "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
-    code, out, err = run(["git", "-C", str(repo), *args], env=env)
+    code, out, err = run(["git", "-C", str(repo), *args], env=env, stdin=stdin)
     if check and code:
         reason = {124: "timed out", 127: "unavailable"}.get(code, f"failed (exit {code})")
         raise RepositoryError(f"Git {args[0]} {reason}")

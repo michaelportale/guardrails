@@ -111,31 +111,45 @@ def check_files(out, repo):
     else:
         out.add("pass", "CLAUDE.md", "present")
 
-    missing = [path for path in IGNORED_PATHS if not ignored(repo, path)]
+    notes = "CLAUDE.local.md"
+    nested = f"any/folder/{notes}"
+    covered = ignored_lines(repo, (*IGNORED_PATHS, notes, nested))
+    missing = [path for path in IGNORED_PATHS if path not in covered]
     if missing:
         out.add("fail", ".gitignore", "does not cover " + ", ".join(missing),
                 "add .work/ and .env* to the repository's own .gitignore")
     else:
         out.add("pass", ".gitignore", "covers .work/ and .env*")
 
-    notes = "CLAUDE.local.md"
     if tracked := git(repo, "ls-files", "--", f":(glob)**/{notes}"):
         out.add("fail", f"{notes} ignore", "it is committed, so personal notes are in the repository",
                 f"run git -C {repo} rm --cached {' '.join(tracked.split())}, then add {notes} to .gitignore")
-    elif not (ignored(repo, notes) and ignored(repo, f"any/folder/{notes}")):
+    elif notes not in covered or nested not in covered:
         out.add("fail", f"{notes} ignore", "the repository's .gitignore does not cover it, so personal notes can be "
                 "committed on a machine without a global rule", f"add the line {notes} to {repo}/.gitignore")
     else:
         out.add("pass", f"{notes} ignore", "covered by the repository's .gitignore")
 
 
-def ignored(repo, path):
-    """By the repository's own committed .gitignore: a global or .git/info/exclude rule does not travel with it."""
+def ignored_lines(repo, paths) -> dict[str, int]:
+    """Read the working tree once. Only patterns from a tracked root .gitignore travel."""
     if not git(repo, "ls-files", "--", ".gitignore"):
-        return False
-    code, text, _ = git(repo, "check-ignore", "-v", "--no-index", path, check=False)
-    source, _, pattern = (text.split("\t")[0].split(":", 2) + ["", ""])[:3]
-    return not code and source == ".gitignore" and not pattern.startswith("!")
+        return {}
+    code, text, _ = git(repo, "check-ignore", "--stdin", "-z", "-v", "--non-matching", "--no-index",
+                        check=False, stdin="\0".join(paths) + "\0")
+    fields = text.split("\0")
+    if code not in (0, 1) or len(fields) != 4 * len(paths) + 1 or fields[-1] or fields[3::4] != list(paths):
+        raise RepositoryError("incomplete Git ignore evidence")
+    result = {}
+    for i in range(0, len(fields) - 1, 4):
+        source, number, pattern, path = fields[i:i + 4]
+        if source == ".gitignore" and not pattern.startswith("!"):
+            result[path] = int(number)
+    return result
+
+
+def ignored(repo, path):
+    return path in ignored_lines(repo, [path])
 
 
 def check_scripts(out, repo, hooks):
@@ -242,6 +256,7 @@ def check_claude(out, repo, clone):
     return [("Claude", e, h["command"], h.get("timeout")) for e, _, h in hooks], rules
 
 
+@codex_trust.observation()
 def check_codex(out, repo, clone, rules, home):
     folder = codex_trust.main_checkout(repo) / ".codex"
     if not any((folder / name).is_file() for name in ("config.toml", "hooks.json")):

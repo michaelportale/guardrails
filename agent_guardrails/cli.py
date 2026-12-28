@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, check, evaluate, report
+from . import __version__, check
 from .redact import redact
 from .scenario import load_scenarios
 from .util import data_path, load_toml, repo_root
@@ -48,6 +48,8 @@ def cmd_check(args):
 
 
 def cmd_eval(args):
+    from . import evaluate
+
     agents = ["claude", "codex"] if args.agent == "both" else [args.agent]
     results = evaluate.evaluate(repo_root(args.repo), agents, load_scenarios(args.scenario), load_config(args.config),
                                 keep_raw=args.keep_raw, say=lambda line: print(line, flush=True), ref=args.ref)
@@ -55,6 +57,8 @@ def cmd_eval(args):
 
 
 def cmd_report(args):
+    from . import evaluate, report
+
     runs = report.load_runs(evaluate.state_dir(), args.repo)
     if not runs:
         raise SystemExit("guardrails: no saved run" + (f" for {args.repo}" if args.repo else "") + "; run guardrails eval first")
