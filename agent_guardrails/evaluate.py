@@ -1,5 +1,7 @@
 """`guardrails eval`: force each failure in a throwaway clone, against a real agent, and grade it."""
 import datetime
+import hashlib
+import uuid
 import os
 import shutil
 import tempfile
@@ -220,15 +222,16 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
     say(f"Used: {spent['runs']} runs, ${spent['claude_usd']:.2f} of Claude, {spent['tokens']:,} tokens, {spent['minutes']} minutes.")
 
     today = datetime.datetime.now().astimezone()
+    records = []
     if static:
-        report.save_run(state_dir(), {
-            "repo": repo.name, "agent": "check", "commit": head[:12], "finished": today.isoformat(timespec="seconds"),
+        records.append({
+            "repo": repo.name, "agent": "check", "commit": head[:12], "finished": today.isoformat(timespec="microseconds"),
             "agent_version": agents.version("codex") or "Codex not installed", "used": {"runs": 0, "claude_usd": 0, "tokens": 0},
             "results": [r for r in results if r["agent"] == "check"]})
     for agent in agent_names:
         mine = [r for r in results if r["agent"] == agent]
-        report.save_run(state_dir(), {
-            "repo": repo.name, "agent": agent, "commit": head[:12], "finished": today.isoformat(timespec="seconds"),
+        records.append({
+            "repo": repo.name, "agent": agent, "commit": head[:12], "finished": today.isoformat(timespec="microseconds"),
             "agent_version": agents.version(agent), "model": config[agent].get("model") or "the user's default",
             "permission_mode": config["claude"]["permission_mode"] if agent == "claude" else "the user's own",
             "estimate": {"claude_usd": round(usd, 2), "codex_tokens": tokens}, "used": {
@@ -236,4 +239,8 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
                 "claude_usd": round(sum(r["usage"].get("usd") or 0 for r in mine), 4),
                 "tokens": sum(r["usage"].get("tokens") or 0 for r in mine)},
             "results": mine})
+    repo_id = hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()[:16]
+    run_id = uuid.uuid4().hex
+    if records:
+        report.save_run(state_dir(), [dict(r, repo_id=repo_id, run_id=run_id) for r in records])
     return results

@@ -22,16 +22,23 @@ def load_config(path):
 def cmd_check(args):
     failed, everything = False, {}
     for path in args.repo:
-        repo = repo_root(path)
+        name = Path(path).name or "input"
         try:
+            repo = repo_root(path)
+            name = repo.name or "input"
             results = check.check_repo(repo)
-        except Exception as error:  # one odd repository must not hide the results of the others
-            results = [{"status": "fail", "name": "Check stopped", "detail": f"{type(error).__name__}: {error}",
-                        "fix": "nothing after this point was checked; fix what the error names and run it again"}]
-        everything[repo.name] = results
+        except Exception as error:
+            results = check.Results()
+            results.stopped(error)
+        label = name
+        index = 1
+        while label in everything:
+            index += 1
+            label = f"{name} [{index}]"
+        everything[label] = results
         failed |= any(r["status"] == "fail" for r in results)
         if not args.json:
-            print(check.render(repo.name, results), end="\n\n")
+            print(check.render(label, results), end="\n\n")
     if args.json:
         print(json.dumps(everything, indent=2))
     return 1 if failed else 0
@@ -80,6 +87,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.run(args)
+    except (ValueError, OSError, RuntimeError) as error:
+        print(f"guardrails: {error}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("guardrails: interrupted; agents stopped", file=sys.stderr)
         return 130

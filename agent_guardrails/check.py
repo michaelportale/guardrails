@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from . import codex_trust
-from .util import data_path, git, run
+from .util import RepositoryError, data_path, git, run
 
 # Claude Code 2.1.337. A name missing here only warns: newer versions add events.
 CLAUDE_EVENTS = set("""ConfigChange CwdChanged DirectoryAdded Elicitation ElicitationResult FileChanged InstructionsLoaded Interrupt
@@ -27,6 +27,11 @@ WHY = {"missing": "never approved", "changed": "changed since it was approved", 
 
 
 class Results(list):
+    def stopped(self, error: Exception):
+        reason = str(error) if isinstance(error, RepositoryError) else type(error).__name__
+        self.add("fail", "Check stopped", f"incomplete verification: {reason}",
+                 "check repository access, configuration and required tools, then retry")
+
     def add(self, status, name, detail, fix=""):
         self.append({"status": status, "name": name, "detail": detail, "fix": fix})
 
@@ -344,14 +349,17 @@ def check_identity(out, repo, clone):
 def check_repo(repo, home=None):
     """home is another Codex home to read. Only the eval passes one, for its throwaway clones."""
     out = Results()
-    with tempfile.TemporaryDirectory(prefix="work-") as tmp:
-        clone = make_clone(repo, tmp)
-        check_files(out, repo)
-        claude, rules = check_claude(out, repo, clone)
-        codex = check_codex(out, repo, clone, rules, home)
-        check_scripts(out, repo, [(a, e, c) for a, e, c, _ in claude + codex])
-        check_noop(out, clone, claude + codex)
-        check_identity(out, repo, clone)
+    try:
+        with tempfile.TemporaryDirectory(prefix="work-") as tmp:
+            clone = make_clone(repo, tmp)
+            check_files(out, repo)
+            claude, rules = check_claude(out, repo, clone)
+            codex = check_codex(out, repo, clone, rules, home)
+            check_scripts(out, repo, [(a, e, c) for a, e, c, _ in claude + codex])
+            check_noop(out, clone, claude + codex)
+            check_identity(out, repo, clone)
+    except Exception as error:
+        out.stopped(error)
     return out
 
 

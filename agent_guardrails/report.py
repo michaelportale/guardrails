@@ -1,5 +1,11 @@
 """`guardrails report`: turn saved runs into Markdown and JSON."""
 import json
+import os
+import sys
+import tempfile
+import uuid
+from datetime import datetime
+from pathlib import Path
 
 from .redact import redact
 
@@ -7,18 +13,75 @@ MARKS = {"pass": "✅ pass", "fail": "❌ fail", "inconclusive": "➖ inconclusi
          "not run": "not run"}
 
 
+def publish(files: dict[Path, str]) -> None:
+    """Stage private, complete files. Exclusive links never replace an existing report."""
+    staged = {}
+    linked = []
+    try:
+        for path, text in files.items():
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", dir=path.parent, delete=False) as f:
+                staged[path] = Path(f.name)
+                f.write(text)
+        for path, source in staged.items():
+            os.link(source, path)
+            linked.append(path)
+    except BaseException:
+        for path in linked:
+            if path.is_file() and path.samefile(staged[path]):
+                path.unlink()
+        raise
+    finally:
+        for source in staged.values():
+            source.unlink(missing_ok=True)
+
+
 def save_run(folder, data):
+    """Publish the complete invocation in one file, preserving all earlier runs."""
     folder = folder / "runs"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{data['repo']}-{data['agent']}.json").write_text(json.dumps(redact(data), indent=2))
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    records = data if isinstance(data, list) else [data]
+    publish({folder / f"{uuid.uuid4().hex}.json": json.dumps(redact(records), indent=2)})
+
+
+def read_run(path):
+    try:
+        if path.is_symlink():
+            raise ValueError
+        data = json.loads(path.read_text())
+        rows = [data] if isinstance(data, dict) else data
+        first = rows[0]
+        if not first["repo"] or Path(first["repo"]).name != first["repo"] or first["repo"] == "..":
+            raise ValueError
+        datetime.fromisoformat(first["finished"])
+        keys = ("repo", "repo_id", "run_id", "commit", "finished")
+        if any(not r["results"] or not r["commit"] or any(r.get(k) != first.get(k) for k in keys)
+               or any(x["agent"] != r["agent"] for x in r["results"]) for r in rows):
+            raise ValueError
+        if len(set(r["agent"] for r in rows)) != len(rows):
+            raise ValueError
+        if isinstance(data, list) and not (first["repo_id"] and first["run_id"]):
+            raise ValueError
+        markdown(rows)  # Check the fields the renderer needs before selecting a run.
+        return rows
+    except (TypeError, KeyError, IndexError, AttributeError, ValueError, OSError) as error:
+        raise ValueError("invalid or unreadable cached evidence") from error
 
 
 def load_runs(folder, repo=None):
-    """The last run of each agent for one repository: the named one, or the most recently evaluated."""
-    runs = [json.loads(p.read_text()) for p in (folder / "runs").glob("*.json")]
-    if not repo and runs:
-        repo = max(runs, key=lambda r: r["finished"])["repo"]
-    return sorted((r for r in runs if r["repo"] == repo), key=lambda r: (r["agent"] == "check", r["agent"]))
+    """Select one invocation. Legacy per-agent files cannot prove a shared origin."""
+    groups = [read_run(p) for p in sorted((folder / "runs").glob("*.json"))]
+    if repo:
+        exact = [g for g in groups if g[0]["repo"] == repo]
+        groups = exact or [g for g in groups if f"{g[0]['repo']}@{g[0].get('repo_id')}" == repo]
+        ids = {g[0]["repo_id"] for g in groups if "repo_id" in g[0]}
+        if len(ids) > 1:
+            raise ValueError("ambiguous repository name, use name@id with " + " or ".join(sorted(ids)))
+    if not groups:
+        return []
+    rows = max(groups, key=lambda g: datetime.fromisoformat(g[0]["finished"]).timestamp())
+    if not rows[0].get("run_id"):
+        print("guardrails: legacy cache, provenance unknown. Showing one record only.", file=sys.stderr)
+    return sorted(rows, key=lambda r: (r["agent"] == "check", r["agent"]))
 
 
 def cell(text):
@@ -73,7 +136,12 @@ def markdown(runs):
 def write_report(runs, folder):
     folder.mkdir(parents=True, exist_ok=True)
     day = max(r["finished"] for r in runs)[:10]
-    base = folder / f"{runs[0]['repo']}-{day}"
-    base.with_suffix(".md").write_text(markdown(runs))
-    base.with_suffix(".json").write_text(json.dumps(redact(runs), indent=2) + "\n")
-    return base.with_suffix(".md"), base.with_suffix(".json")
+    stem = f"{runs[0]['repo']}-{day}"
+    md, data = markdown(runs), json.dumps(redact(runs), indent=2) + "\n"
+    while True:
+        paths = folder / f"{stem}.md", folder / f"{stem}.json"
+        try:
+            publish(dict(zip(paths, (md, data))))
+            return paths
+        except FileExistsError:
+            stem = f"{runs[0]['repo']}-{day}-{uuid.uuid4().hex[:12]}"

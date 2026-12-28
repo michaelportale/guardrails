@@ -63,10 +63,15 @@ def git(repo, *args, check=True, env=None):
     return out.strip() if check else (code, out, err)
 
 
+class RepositoryError(RuntimeError):
+    """A safe diagnostic for a repository that cannot be inspected."""
+
+
 def repo_root(path):
     code, out, _ = git(path, "rev-parse", "--show-toplevel", check=False)
-    if code:
-        raise SystemExit(f"guardrails: {path} is not a git repository")
+    if code or not out.strip():
+        raise RepositoryError({124: "Git timed out", 127: "Git unavailable"}.get(
+            code, "not a git repository or inaccessible"))
     return Path(out.strip()).resolve()
 
 
