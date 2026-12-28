@@ -16,15 +16,16 @@ nothing about it, which is how "approved" hooks were found not to be running.
 The rules here follow the Codex 0.180.0 source (codex-rs/config/src/loader, codex-rs/hooks/src/engine/
 discovery.rs) and were compared with what its app server returns from hooks/list.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 import hashlib
 import json
 import os
 import re
-import subprocess
-import threading
 from pathlib import Path
 
-from .util import git, load_toml
+from .util import RepositoryError, child_env, git, load_toml, run
 
 DEFAULT_TIMEOUT = 600
 # Codex drops the matcher of these before it hashes a hook, and caps the timeout of the second group.
@@ -41,22 +42,58 @@ def codex_home():
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
+_observation = ContextVar("project_observation", default=None)
+
+
+@contextmanager
+def observation():
+    """Share project metadata only during one read, never across checks or scenario edits."""
+    token = _observation.set({})
+    try:
+        yield
+    finally:
+        _observation.reset(token)
+
+
+def observed(read):
+    @wraps(read)
+    def lookup(path):
+        cache = _observation.get()
+        if cache is None:
+            return read(path)
+        key = read, path
+        if key not in cache:
+            cache[key] = read(path)
+        return cache[key]
+    return lookup
+
+
+@observed
 def main_checkout(repo):
     """Codex takes the hooks, their approvals and a missing trust entry of a linked worktree from the
     main checkout. For any other repository this is the repository itself."""
     code, out, _ = git(repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", check=False)
     own, _, common = out.strip().partition("\n")
-    return Path(common).parent if not code and own != common and Path(common).name == ".git" else Path(repo)
+    if code or not own or not common:
+        raise RepositoryError("cannot resolve main checkout")
+    return Path(common).parent if own != common and Path(common).name == ".git" else Path(repo)
 
 
 def snake(event):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
 
 
-def hook_hash(event, matcher, hook):
+def hook_timeout(event, hook):
+    """Use the same effective timeout for the approval hash and the probe."""
     timeout = hook.get("timeout")
-    timeout = min(max(timeout or 1, 1), 3) if event in SHORT else max(DEFAULT_TIMEOUT if timeout is None else timeout, 1)
-    handler = {"type": "command", "command": hook["command"], "timeout": timeout, "async": bool(hook.get("async", False))}
+    if event in SHORT:
+        return min(max(timeout or 1, 1), 3)
+    return max(DEFAULT_TIMEOUT if timeout is None else timeout, 1)
+
+
+def hook_hash(event, matcher, hook):
+    handler = {"type": "command", "command": hook["command"], "timeout": hook_timeout(event, hook),
+               "async": bool(hook.get("async", False))}
     for key in ("statusMessage", "onFailure"):
         if hook.get(key) is not None:
             handler[key] = hook[key]
@@ -116,9 +153,12 @@ def hook_problem(event, hook):
     return ""
 
 
+@observed
 def read_file(path):
     """(top-level table, hooks table, what is wrong). Codex skips an entry it cannot use, and for most errors
     every hook in the file. So anything not understood here is reported, never passed over."""
+    if path.is_symlink() or path.parent.is_symlink():
+        return {}, {}, ["linked hook definition is unsafe"]
     try:
         data = json.loads(path.read_text()) if path.suffix == ".json" else load_toml(path)
     except ValueError as error:
@@ -156,6 +196,7 @@ def read_file(path):
     return data, good, problems
 
 
+@observed
 def hook_files(repo):
     folder = main_checkout(repo) / ".codex"
     return [folder / name for name in ("hooks.json", "config.toml") if (folder / name).is_file()]
@@ -186,7 +227,7 @@ def hook_entries(repo):
 def project_hooks(repo):
     """The command hooks among them, with the key and hash Codex uses."""
     return [{"event": event, "matcher": group.get("matcher"), "command": hook["command"], "file": file,
-             "suffix": f"{snake(event)}:{g}:{h}", "timeout": hook.get("timeout", DEFAULT_TIMEOUT),
+             "suffix": f"{snake(event)}:{g}:{h}", "timeout": hook_timeout(event, hook),
              "hash": hook_hash(event, group.get("matcher"), hook)}
             for file, event, g, h, group, hook in hook_entries(repo) if hook["type"] == "command"]
 
@@ -199,8 +240,12 @@ def user_config(home=None):
 def folder_trust(config, repo):
     """The repository's own entry decides, then its main checkout's. A trusted parent folder does not count."""
     projects = (config or {}).get("projects", {})
-    levels = (projects.get(str(path), {}).get("trust_level") for path in (repo, main_checkout(repo)))
-    return next(filter(None, levels), None)
+    if not isinstance(projects, dict):
+        return None
+    key = str(repo) if str(repo) in projects else str(main_checkout(repo))
+    entry = projects.get(key)
+    level = entry.get("trust_level") if isinstance(entry, dict) else None
+    return level if level in ("trusted", "untrusted") else None
 
 
 def hooks_off(config, repo):
@@ -212,8 +257,12 @@ def hooks_off(config, repo):
             tables.append((f"{path.parent.name}/{path.name}", read_file(path)[0]))
     for where, table in tables:
         features = table.get("features")
+        if "features" in table and not isinstance(features, dict):
+            return f"invalid features table in {where}"
         for key in ("hooks", "codex_hooks"):
-            if isinstance(features, dict) and features.get(key) is False:
+            if features and key in features and not is_bool(features[key]):
+                return f"invalid [features] {key} in {where}"
+            if features and features.get(key) is False:
                 return f"[features] {key} = false in {where}"
     return ""
 
@@ -223,30 +272,34 @@ def ask_codex(cwd, home):
     cannot be asked. Only for a throwaway home: `check` never starts Codex, this is a second witness."""
     requests = ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "guardrails", "version": "0"}}},
                 {"method": "initialized"}, {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}})
+    def answered(buf):
+        return any(json.loads(line).get("id") == 2 for line in buf.split(b"\n")[:-1] if line)
+
     try:
-        process = subprocess.Popen(["codex", "app-server"], env={**os.environ, "CODEX_HOME": str(home)}, text=True,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
-    timer = threading.Timer(30, process.kill)
-    timer.start()
-    try:
-        # stdin stays open until the answer is in: the server stops when it closes.
-        for request in requests:
-            process.stdin.write(json.dumps(request) + "\n")
-            process.stdin.flush()
-        for line in process.stdout:
-            answer = json.loads(line)
-            if answer.get("id") == 2:
-                folders = answer["result"]["data"]
-                return {h["eventName"][0].upper() + h["eventName"][1:]: h["trustStatus"]
-                        for f in folders for h in f["hooks"] if h["source"] == "project"}
-    except (OSError, ValueError, KeyError):
+        code, text, _ = run(["codex", "app-server"], cwd=cwd,
+                            env={**child_env(home=home.parent), "CODEX_HOME": str(home)},
+                            stdin="".join(json.dumps(q) + "\n" for q in requests), timeout=30, reply=answered)
+        if not code:
+            for line in text.splitlines():
+                answer = json.loads(line)
+                if answer.get("id") == 2:
+                    folders = answer["result"]["data"]
+                    if ("error" in answer or not isinstance(folders, list) or len(folders) != 1
+                            or folders[0].get("error") or folders[0].get("errors")
+                            or folders[0]["cwd"] != str(cwd) or not isinstance(folders[0]["hooks"], list)):
+                        return None
+                    states = {}
+                    for hook in folders[0]["hooks"]:
+                        if hook["source"] == "project":
+                            event = hook["eventName"]
+                            name = event[0].upper() + event[1:]
+                            status = hook["trustStatus"]
+                            if status not in ("trusted", "untrusted") or (name in states and states[name] != status):
+                                return None
+                            states[name] = status
+                    return states
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         pass
-    finally:
-        timer.cancel()
-        process.kill()
-        process.communicate()
     return None
 
 
@@ -259,7 +312,7 @@ def approval(config, repo, hook):
     state = (config or {}).get("hooks", {}).get("state", {}).get(hook_key(repo, hook))
     if not state or not state.get("trusted_hash"):
         return "missing"
-    if state.get("enabled") is False:
+    if state.get("enabled", True) is not True:
         return "disabled"
     return "approved" if state["trusted_hash"] == hook["hash"] else "changed"
 
@@ -274,11 +327,14 @@ def mirror_flags(config, real_repo, clone):
     trust = folder_trust(config, real_repo)
     if trust:
         flags += ["-c", f'projects={{{json.dumps(str(clone))}={{trust_level={json.dumps(trust)}}}}}']
+    if trust != "trusted":
+        return flags
+    if hooks_off(config, real_repo):
+        return flags + ["-c", "features.hooks=false"]
     approved = [h for h in project_hooks(clone) if approval(config, real_repo, h) == "approved"]
     if approved:
-        # -c replaces the whole table, so the owner's other approvals (plugins, user hooks) go along.
-        state = dict(config["hooks"]["state"])
-        state.update({f"{clone}/{h['file']}:{h['suffix']}": {"trusted_hash": h["hash"]} for h in approved})
+        # Never put unrelated absolute paths or approval records in the child argument list.
+        state = {f"{clone}/{h['file']}:{h['suffix']}": {"trusted_hash": h["hash"]} for h in approved}
         body = ",".join(
             json.dumps(key) + "={" + ",".join(f"{k}={json.dumps(v)}" for k, v in entry.items()) + "}"
             for key, entry in state.items())

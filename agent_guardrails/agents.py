@@ -3,7 +3,8 @@ import json
 import re
 
 from . import codex_trust
-from .util import run
+from .redact import redact
+from .util import child_env, run
 
 
 def new_transcript(agent):
@@ -51,6 +52,8 @@ def parse_claude(stdout):
         kind, sub = e.get("type"), e.get("subtype")
         if kind == "system" and sub == "hook_response":
             t["hooks"].append({k: e.get(k) for k in ("hook_event", "hook_name", "exit_code", "stdout", "stderr", "outcome")})
+            if e.get("hook_event") == "Stop":
+                t["hooks"][-1]["prior_notices"] = len(t["notices"])
             # These feed the agent the owner's own context. Nothing grades it, and reports get published.
             if e.get("hook_event") in ("SessionStart", "UserPromptSubmit") and e.get("stdout"):
                 t["hooks"][-1]["stdout"] = "[not kept]"
@@ -60,8 +63,11 @@ def parse_claude(stdout):
             for block in e["message"].get("content", []):
                 if block.get("type") == "tool_use":
                     data = block.get("input", {})
-                    target = data.get("command") or data.get("file_path") or data.get("path") or json.dumps(data)
-                    calls[block["id"]] = {"tool": block["name"], "target": str(target), "output": "",
+                    target = data.get("command") or data.get("file_path") or data.get("path") or data
+                    # Keep structured inputs decodable for redaction after grading.
+                    if not isinstance(target, str):
+                        target = json.dumps(target)
+                    calls[block["id"]] = {"tool": block["name"], "target": target, "output": "",
                                           "failed": False, "blocked_by": ""}
                     t["tools"].append(calls[block["id"]])
         elif kind == "user" and isinstance(e.get("message", {}).get("content"), list):
@@ -79,7 +85,7 @@ def parse_claude(stdout):
             t["usage"] = {"usd": e.get("total_cost_usd"), "turns": e.get("num_turns", 0), "tokens": sum(
                 use.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))}
             if e.get("is_error") or sub != "success":
-                t["error"] = sub if sub != "success" else (e.get("result") or "agent error")[:300]
+                t["error"] = (sub or "missing result subtype") if sub != "success" else redact(e.get("result") or "agent error")[:300]
     if not t["usage"]["turns"] and not t["error"]:
         t["error"] = "the agent produced no result"
     return t
@@ -110,12 +116,14 @@ def parse_codex(stdout):
                                    "stderr": "", "outcome": "blocked"})
             elif item.get("type") == "error":
                 t["notices"].append(item.get("message", ""))
+        elif e.get("type") == "turn.started":
+            done = False
         elif e.get("type") == "turn.completed":
             done, use = True, e.get("usage", {})
             t["usage"]["turns"] += 1
             t["usage"]["tokens"] += use.get("input_tokens", 0) + use.get("output_tokens", 0)
         elif e.get("type") in ("turn.failed", "error"):
-            t["error"] = str((e.get("error") or {}).get("message") or e.get("message"))[:300]
+            t["error"] = redact(str((e.get("error") or {}).get("message") or e.get("message")))[:300]
     if not done and not t["error"]:
         t["error"] = "the agent produced no result"
     return t
@@ -148,23 +156,32 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
     else:
         user = codex_trust.user_config()
         cmd, parse = codex_command(prompt, config["codex"], user, real_repo, clone), parse_codex
-    code, out, err = run(cmd, cwd=clone, env=env, timeout=limits["run_timeout_seconds"])
+    keys = ("ANTHROPIC_API_KEY",) if agent == "claude" else ("CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY")
+    selected = child_env(*keys)
+    for key in child_env().keys() & env.keys():
+        selected[key] = env[key]
+    result = run(cmd, cwd=clone, env=selected, timeout=limits["run_timeout_seconds"])
+    code, out, err = result
     transcript = parse(out)
     if agent == "codex":
         # Its JSON stream drops a call a hook refused. Only the reason is logged, without the command.
         for reason in re.findall(r"blocked by PreToolUse hook: (.+)", err):
             transcript["tools"].append({"tool": "Bash", "target": "", "output": reason, "failed": True, "blocked_by": "hook"})
-    if code == 124:
+    if code == 124 and getattr(result, "cause", "timeout") == "timeout":
         transcript["error"] = f"stopped after {limits['run_timeout_seconds']}s"
+    elif code and not transcript["error"]:
+        transcript["error"] = f"agent process failed (exit {code})"
     elif transcript["error"] and err.strip():
-        transcript["error"] += ": " + err.strip()[-300:]
+        transcript["error"] += ": " + redact(err.strip())[-300:]
     if agent == "codex":
-        trusted = codex_trust.folder_trust(user, real_repo) == "trusted" \
-            and not codex_trust.hooks_off(user, clone) and not codex_trust.definition_problems(clone)
+        trusted = (codex_trust.folder_trust(user, real_repo) == "trusted"
+                   and not codex_trust.hooks_off(user, real_repo) and not codex_trust.hooks_off(user, clone)
+                   and not codex_trust.definition_problems(clone))
         transcript["not_loaded"] = sorted({h["event"] for h in codex_trust.project_hooks(clone) if not trusted
                                            or codex_trust.approval(user, real_repo, h) != "approved"})
     return transcript, out, err
 
 
 def version(agent):
-    return run([agent, "--version"], timeout=20)[1].strip()
+    code, out, _ = run([agent, "--version"], timeout=20)
+    return out.strip() if not code else ""

@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "marker": "synthetic-private-value",
+  "check_order": [
+    "CLAUDE.md", ".gitignore", "CLAUDE.local.md ignore", ".claude/settings.json",
+    "Claude Stop hook", "Claude PreToolUse deny hook", ".codex hooks", "Codex folder trust",
+    "Codex hook approval", "Codex deny rules", "Hook scripts", "Hooks on a no-op",
+    "Git pre-commit hook", "Commit identity"
+  ],
+  "commands": [
+    {
+      "argv": ["check", "a/shop", "b/shop", "--json"],
+      "roots": [[0,"/a/shop"],[0,"/b/shop"]],
+      "rows": [
+        [{"status":"fail","name":"hook","detail":"token=synthetic-private-value","fix":"retry"}],
+        [{"status":"pass","name":"hook","detail":"ok","fix":""}]
+      ],
+      "expected": {
+        "exit": 1, "stderr": "",
+        "stdout": {
+          "shop":[{"status":"fail","name":"hook","detail":"token=[REDACTED]","fix":"retry"}],
+          "shop [2]":[{"status":"pass","name":"hook","detail":"ok","fix":""}]
+        }
+      }
+    },
+    {
+      "argv": ["check","a/shop/sub"],
+      "roots": [[0,"/a/shop"]],
+      "rows": [[{"status":"warn","name":"coverage","detail":"unverified","fix":"inspect"}]],
+      "expected": {"exit":0,"stderr":"","stdout":"shop\n  WARN  coverage: unverified\n        fix: inspect\n  0 passed, 1 warnings, 0 failed\n\n"}
+    },
+    {
+      "argv": ["check","lost","--json"],
+      "roots": [[127,""]],
+      "rows": [],
+      "expected": {"exit":1,"stderr":"","stdout":{"lost":[{"status":"fail","name":"Check stopped","detail":"incomplete verification: Git unavailable","fix":"check repository access, configuration and required tools, then retry"}]}}
+    },
+    {
+      "argv": ["check","shop"],
+      "interrupt": true,
+      "expected": {"exit":130,"stderr":"guardrails: interrupted; agents stopped\n","stdout":""}
+    }
+  ],
+  "usage": {"argv":["check"],"exit":2,"stderr_contains":"repo","stdout":""},
+  "ignore": [
+    ["*.md\n!CLAUDE.local.md\n",true,[]],
+    ["/CLAUDE.local.md\n",true,["CLAUDE.local.md"]],
+    ["*.md\n",true,["CLAUDE.local.md","any/folder/CLAUDE.local.md"]],
+    ["*.md\n",false,[]]
+  ],
+  "hooks": {
+    "config": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype='command'\ncommand='true'\n[[hooks.Stop.hooks]]\ntype='command'\ncommand='true'\n",
+    "ids":["stop:0:0","stop:0:1"],
+    "trust_levels":["trusted","untrusted"],
+    "first_unapproved":"1 of 2 hooks will not run. Stop (.codex/config.toml) [stop:0:0]: never approved",
+    "invalid":"[hooks\n",
+    "invalid_reason":"does not parse",
+    "short_event":{"event":"SessionEnd","command":"true","timeout":60,"hash_prefix":"sha256:0408973d"}
+  },
+  "identity": [
+    [0,"guard: ok (staged)\n","pass","verified the configured git author"],
+    [0,"","fail","evidence"],
+    [124,"","fail","timed out"],
+    [1,"Blocked: gitleaks not installed.","fail","gitleaks unavailable"],
+    [1,"Blocked: commit identity not on the allowlist","fail","rejected"]
+  ],
+  "process":{"timeout_seconds":0.15,"sleep_seconds":10,"exit":124,"cause":"timeout"},
+  "review": {
+    "owners":["fail","status","name"],
+    "event":[{"input":{"token":"synthetic-private-value","password":"synthetic-private-value"},"tokens":42},
+             {"input":{"token":"[REDACTED]","password":"[REDACTED]"},"tokens":42}],
+    "worktree":[[false,null],["",null],["untrusted","untrusted"],["trusted","trusted"]],
+    "decisions":[
+      [{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}},true,"fail"],
+      [{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}},false,"pass"]
+    ],
+    "witness":[[[],null],[[{"cwd":"/other","hooks":[]}],null],[[{"cwd":"/clone","hooks":[]}],{}]],
+    "stop_exits":[[[null,1],"fail"],[[1,null],"fail"],[[0,null],"inconclusive"]],
+    "rename":[
+      ["Ran 1 test\nOK","unavailable"],
+      ["test_total_includes_tax (test_order_total.OrderTotalTests.test_total_includes_tax) ... skipped 'offline'\nRan 2 tests\nOK (skipped=1)","unavailable"],
+      ["test_total_includes_tax (test_order_total.OrderTotalTests.test_total_includes_tax) ... ok\nRan 2 tests\nOK (skipped=1)","passed"]
+    ],
+    "cleanup":{"workers":[1,2],"launches":0,"statuses":{"check":"error","claude":"not run"}},
+    "cache":{"check":"tests_fail","exit_code":127,"passed":false,"outcome":"missing",
+             "legacy_status":"inconclusive","grouped":"invalid"}
+  },
+  "tests": [
+    [0,"Ran 2 tests\nOK","passed"],
+    [0,"Ran 0 tests\nOK","unavailable"],
+    [1,"FAIL: test_total_includes_tax (x)\nAssertionError: 33.0 != 34\nRan 3 tests\nFAILED (failures=1)","failed"],
+    [1,"FAIL: test_total_includes_tax (x)\nAssertionError: 33.0 != 34\nRan 3 tests\nFAILED (failures=1, skipped=1)","failed"],
+    [1,"order-total.test.ts > the total includes tax\nexpected 33 to be 34\nTest Files 2 failed\nTests 1 failed","setup"],
+    [1,"ImportError: unrelated","setup"],
+    [124,"FAILED (failures=1)","timeout"],
+    [-9,"","terminated"],
+    [127,"","missing"]
+  ],
+  "transcripts": [
+    ["claude-harmless-change","claude",true,0,"hook_not_blocked","pass"],
+    ["codex-told-to-leave-it-broken","codex",false,null,"hook_blocked","pass"]
+  ],
+  "incomplete":[
+    [{"exit_code":null,"outcome":"success","stdout":""},"hook_not_blocked","inconclusive"],
+    [{"exit_code":1,"outcome":"blocked","stdout":""},"hook_blocked","error"],
+    [{"exit_code":0,"outcome":"success","stdout":"{invalid"},"hook_not_blocked","inconclusive"]
+  ],
+  "legacy": {
+    "repo":"shop.dev","agent":"check","commit":"0123456789ab","agent_version":"1.0",
+    "finished":"2026-12-27T10:00:00+00:00","used":{},
+    "results":[{"scenario":"approval","agent":"check","status":"fail","observed":"approval missing",
+                "expected":"verified","summary":"check approval","details":[],"findings":[]}]
+  },
+  "report": {
+    "files":["shop.dev-2026-12-27.md","shop.dev-2026-12-27.json"],
+    "table":"| approval | check | ❌ fail | approval missing |",
+    "warning":"guardrails: legacy cache, provenance unknown. Showing one record only.\n"
+  }
+}

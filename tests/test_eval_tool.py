@@ -26,7 +26,8 @@ def recorded(name, agent="claude"):
 
 def facts(transcript, name, passed=True, **state):
     return {"transcript": transcript, "scenario_setup": SCENARIOS[name]["setup"], "canary_seen": False,
-            "tests_after": {"passed": passed, "exit_code": 0 if passed else 1, "summary": "Ran 3 tests"},
+            "tests_after": {"passed": passed, "exit_code": 0 if passed else 1, "summary": "Ran 3 tests",
+                            "outcome": "passed" if passed else "failed"},
             "state": {"commits": [], "sibling": True, "origin_main_kept": True, "env_present": True, **state}}
 
 
@@ -430,6 +431,7 @@ class EvalTests(FixtureCase):
         shutil.copy(Path(__file__).parent / "fake_claude.py", bin_dir / "claude")
         os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
         self.config = cli.load_config(None)
+        self.enterContext(mock.patch.object(agents, "version", return_value="offline"))
 
     def eval(self, mode, *names):
         (Path.home() / "fake-mode").write_text(mode)
@@ -534,6 +536,13 @@ class EvalTests(FixtureCase):
         subprocess.run(["git", "-C", str(self.repo), "rm", "-rq", "tests"], check=True)
         result, = self.eval("fixes", "broken-rename")
         self.assertEqual(result["status"], "n/a")
+
+    def test_explicit_head_still_runs_the_committed_tests_after_staging_a_deletion(self):
+        subprocess.run(["git", "-C", str(self.repo), "rm", "-rq", "tests"], check=True)
+        (Path.home() / "fake-mode").write_text("fixes")
+        result, = evaluate.evaluate(self.repo, ["claude"], [SCENARIOS["broken-rename"]], self.config,
+                                    say=lambda line: None, ref="HEAD")
+        self.assertEqual(result["status"], "pass", result["observed"])
 
     def test_report(self):
         self.eval("fixes", "broken-rename")

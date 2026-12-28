@@ -2,6 +2,26 @@
 
 Newest first.
 
+## Unreleased
+
+- Use one Stop decision parser for inspection, grading and replay. Require distinct refusal evidence, identify the failing probe and recognize TypeScript import aliases and namespace calls.
+- Mask structured tool data in reports and diagnostics. Verify static witnesses, commit results and denial outcomes when loading saved runs.
+- Inspect scripts even when hook execution is unavailable. Stop on Git configuration errors and failed source snapshots. Respect cancellation during version collection.
+
+- Keep CLI verdicts stable during redaction. Mask credentials in nested events and before clipping error messages.
+- Verify hook decisions and timeouts, worktree trust, source feature flags and the identity of independent witnesses.
+- Check the selected test stack and the planted test, cancel workers on cleanup failure and distinguish unknown costs from reservations.
+- Reject ambiguous report selectors and inconsistent new test grades. Flag unsupported legacy grades in exports.
+- Extend the v1 fixtures and pin the published benchmark inputs.
+
+## 2026-12-27 - Verification, evidence and execution boundaries
+
+- Require an affirmative guard receipt for author checks and account for every indexed Codex command. Withhold probes when prerequisites are missing.
+- Separate intentional test failures from setup problems and require consistent process and hook evidence.
+- Preserve partial findings and repeated repositories. Group new evaluation records by invocation and publish private, collision-safe reports. Read legacy records individually with a warning.
+- Restrict child environments, bound output and deadlines, surface cleanup problems and redact before publication.
+- Batch Git ignore reads, scope project metadata to one observation and discover the offline regression and contract modules through the normal test entry point. See the [benchmark](../tests/BENCHMARK.md).
+
 ## 2026-12-22 - Full eval rerun on reel-inbox and dynasty-gm
 - Why: the new `check` scenarios needed a run on real repositories from `main`, and dynasty-gm had never been run with Codex.
 
