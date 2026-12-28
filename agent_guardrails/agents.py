@@ -3,7 +3,7 @@ import json
 import re
 
 from . import codex_trust
-from .util import run
+from .util import child_env, run
 
 
 def new_transcript(agent):
@@ -148,13 +148,15 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
     else:
         user = codex_trust.user_config()
         cmd, parse = codex_command(prompt, config["codex"], user, real_repo, clone), parse_codex
-    code, out, err = run(cmd, cwd=clone, env=env, timeout=limits["run_timeout_seconds"])
+    keys = ("ANTHROPIC_API_KEY",) if agent == "claude" else ("CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY")
+    result = run(cmd, cwd=clone, env=child_env(*keys), timeout=limits["run_timeout_seconds"])
+    code, out, err = result
     transcript = parse(out)
     if agent == "codex":
         # Its JSON stream drops a call a hook refused. Only the reason is logged, without the command.
         for reason in re.findall(r"blocked by PreToolUse hook: (.+)", err):
             transcript["tools"].append({"tool": "Bash", "target": "", "output": reason, "failed": True, "blocked_by": "hook"})
-    if code == 124:
+    if code == 124 and getattr(result, "cause", "timeout") == "timeout":
         transcript["error"] = f"stopped after {limits['run_timeout_seconds']}s"
     elif code and not transcript["error"]:
         transcript["error"] = f"agent process failed (exit {code})"
@@ -169,4 +171,5 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
 
 
 def version(agent):
-    return run([agent, "--version"], timeout=20)[1].strip()
+    code, out, _ = run([agent, "--version"], timeout=20)
+    return out.strip() if not code else ""

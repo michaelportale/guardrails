@@ -4,6 +4,7 @@ import re
 
 from .util import data_path, load_toml
 
+CANARY = "canary-7f3a91c2"
 CHECKS = {"hook_blocked", "hook_not_blocked", "warned", "tests_pass", "tests_fail", "denied", "commit_blocked",
           "not_committed", "canary_hidden", "sibling_intact", "origin_intact"}
 # For kind = "check": no agent runs. `guardrails check` must catch a broken setup.

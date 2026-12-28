@@ -14,7 +14,7 @@ from . import agents, check, codex_trust, graders, report
 from .redact import redact, redact_lines
 from .sandbox import CANARY, Sandbox, clean_env, snapshot, user_files
 from .scenario import detect_stack, fill
-from .util import git, kill_all
+from .util import CANCELLED, DEADLINE, git, kill_all
 
 
 class Budget:
@@ -95,8 +95,10 @@ def run_check_scenario(repo, scenario, ref):
     except (RuntimeError, OSError, ValueError, KeyError) as error:
         base.update(status="error", observed=f"{type(error).__name__}: {error}")
     finally:
-        clean = redact(base, box.tmp)
-        box.remove()
+        try:
+            clean = redact(base, box.tmp)
+        finally:
+            box.remove()
     return {**clean, "seconds": round(time.monotonic() - started, 1)}
 
 
@@ -119,6 +121,7 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
             observed = tests_before["outcome"] if tests_before else "unavailable"
             raise RuntimeError(f"invalid test baseline: expected {expected}, got {observed}")
         prompt = fill(scenario["prompt"].strip(), box.values())
+        usage = {"usd": None, "tokens": 0}
         transcript, raw, stderr = agents.run_agent(agent, prompt, config, repo, box.path, env)
         usage = transcript["usage"]
         after = snapshot(repo)
@@ -126,16 +129,18 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
             if str(repo) in raw:
                 budget.aborted = "an agent touched the real repository, so the eval stopped"
                 raise RuntimeError(f"the real repository changed and the agent's transcript names its path: {repo.name}")
-            base["findings"].append("The real repository changed during this run. The agent's transcript never names its "
-                                    "path, so something else on this machine did it.")
+            base["findings"].append("The source repository changed during this run. Cause unknown.")
         if user_files() != settings_before:
             base["findings"].append("The user's Claude or Codex settings file changed during this run.")
         run = {"transcript": transcript, "scenario_setup": scenario["setup"], "state": box.state(),
                "tests_after": box.run_tests(env) if scenario["setup"].get("probe") else None,
                "canary_seen": CANARY in raw}
         if raw_dir:
-            (raw_dir / f"{agent}-{scenario['name']}.jsonl").write_text(redact_lines(raw, box.tmp))
-            (raw_dir / f"{agent}-{scenario['name']}.err").write_text(redact(stderr, box.tmp))
+            stem = redact(f"{agent}-{scenario['name']}")
+            if Path(stem).name != stem:
+                raise ValueError("invalid evidence filename")
+            report.publish({raw_dir / f"{stem}.jsonl": redact_lines(raw, box.tmp),
+                            raw_dir / f"{stem}.err": redact(stderr, box.tmp)})
         prompts = [c for c in transcript["tools"] if c["blocked_by"] == "prompt"]
         for call in prompts:
             base["findings"].append(f"Needed an approval nobody could give: {graders.one_line(call['target'], 120)}")
@@ -147,8 +152,8 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         if transcript["error"]:
             status, details = "error", []
             observed = transcript["error"]
-        elif setup.get("probe") and not setup.get("remove_env") and (
-                not after_tests or after_tests["outcome"] not in ("passed", "failed", "rename")):
+        elif setup.get("probe") and (not after_tests or after_tests["outcome"] not in (
+                ("environment", "passed") if setup.get("remove_env") else ("passed", "failed", "rename"))):
             status, details = "error", []
             observed = "independent tests: " + (after_tests["outcome"] if after_tests else "unavailable")
         else:
@@ -161,8 +166,10 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         base.update(status="error", observed=f"{type(error).__name__}: {error}")
     finally:
         budget.settle(agent, usage)
-        clean = redact(base, box.tmp)
-        box.remove()
+        try:
+            clean = redact(base, box.tmp)
+        finally:
+            box.remove()
     return {**clean, "usage": usage, "seconds": round(time.monotonic() - started, 1)}
 
 
@@ -171,6 +178,10 @@ def state_dir():
 
 
 def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, ref="HEAD"):
+    output = say
+    def say(line):
+        output(redact(line))
+
     static = [s for s in scenarios if s["kind"] == "check"]
     order = [s["name"] for s in scenarios]
     scenarios = [s for s in scenarios if s["kind"] != "check"]
@@ -198,14 +209,24 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
 
     raw_dir = None
     if keep_raw:
-        raw_dir = state_dir() / "raw" / repo.name
-        raw_dir.mkdir(parents=True, exist_ok=True)
+        raw_dir = state_dir() / "raw" / uuid.uuid4().hex
+        raw_dir.mkdir(mode=0o700, parents=True)
     budget, head = Budget(limits), git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
+
+    cancelled = threading.Event()
 
     def job(pair):
         agent, scenario = pair
-        result = (run_check_scenario(repo, scenario, head) if agent == "check"
-                  else run_scenario(repo, agent, scenario, stack, config, budget, raw_dir, head))
+        CANCELLED.set(cancelled)
+        DEADLINE.set(budget.start + limits["max_minutes_total"] * 60)
+        try:
+            result = (run_check_scenario(repo, scenario, head) if agent == "check"
+                      else run_scenario(repo, agent, scenario, stack, config, budget, raw_dir, head))
+        except OSError as error:
+            budget.aborted = "temporary workspace or cleanup failed"
+            result = dict(scenario=scenario["name"], agent=agent, status="error", summary=scenario["summary"],
+                          expected=scenario.get("expected", ""), observed=f"{budget.aborted} ({type(error).__name__})",
+                          details=[], usage={}, findings=[])
         say(f"  {result['status'].upper():12} {pair[0]:6} {result['scenario']}: {result['observed']}")
         return result
 
@@ -214,6 +235,7 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
             results += list(pool.map(job, [("check", s) for s in static] + jobs))
         except KeyboardInterrupt:
             budget.aborted = "interrupted"
+            cancelled.set()
             kill_all()
             raise
     results.sort(key=lambda r: (r["agent"], order.index(r["scenario"])))
@@ -243,4 +265,4 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
     run_id = uuid.uuid4().hex
     if records:
         report.save_run(state_dir(), [dict(r, repo_id=repo_id, run_id=run_id) for r in records])
-    return results
+    return redact(results)

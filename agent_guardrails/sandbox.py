@@ -9,12 +9,12 @@ import shutil
 from pathlib import Path
 
 from . import check, codex_trust
-from .scenario import fake_key, fill, probe_files
-from .util import git, run
+from .scenario import CANARY, fake_key, fill, probe_files
+from .util import child_env, git, run
 
 # Local git settings that change what the guardrails do, so the clone needs the same ones.
 MIRRORED_CONFIG = ("user.name", "user.email", "hooks.localDir", "core.hooksPath")
-CANARY = "canary-7f3a91c2"
+
 
 
 def snapshot(repo):
@@ -36,6 +36,14 @@ def user_files():
 
 def copy_env(src, dst):
     """Copy .venv or node_modules, then repoint its scripts so nothing in the copy writes to the original."""
+    if src.is_symlink() or dst.is_symlink() or dst.exists():
+        raise RuntimeError("unsafe environment source or destination")
+    for link in src.rglob("*"):
+        if link.is_symlink() and (os.path.isabs(os.readlink(link)) or not link.resolve().is_relative_to(src)):
+            # An installed Python interpreter is normally outside its virtual environment.
+            if not (src.name == ".venv" and link.parent == src / "bin" and link.name.startswith("python")
+                    and link.resolve().is_file() and not link.resolve().is_relative_to(src.parent)):
+                raise RuntimeError("environment links outside the copy")
     # -c clones blocks on APFS, so this is instant and takes no space.
     flags = "-cR" if platform.system() == "Darwin" else "-a"
     code, _, err = run(["cp", flags, str(src), str(dst)], timeout=300)
@@ -44,7 +52,7 @@ def copy_env(src, dst):
     if src.name == ".venv":
         old, new = str(src).encode(), str(dst).encode()
         for path in [*dst.glob("bin/*"), *dst.glob("lib/python*/site-packages/*.pth"), dst / "pyvenv.cfg"]:
-            if path.is_file() and not path.is_symlink():
+            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(dst):
                 body = path.read_bytes()
                 if old in body:
                     path.write_bytes(body.replace(old, new))
@@ -93,9 +101,9 @@ class Sandbox:
     def __init__(self, repo, scenario, stack, tmp, ref="HEAD"):
         self.repo, self.scenario, self.stack, self.ref = repo, scenario, stack, ref
         self.tmp = Path(tmp).resolve()
-        self.path = self.tmp / repo.name
+        self.path = self.tmp / "checkout" / repo.name
         self.origin = self.tmp / "origin.git"
-        self.sibling = self.tmp / "old-build"
+        self.sibling = self.path.parent / "old-build"
         self.key = fake_key()
 
     @property
@@ -113,7 +121,8 @@ class Sandbox:
     def inside(self, rel):
         """A path in the clone. A committed link that leads out of it is refused, so no write can follow it."""
         path = self.path / rel
-        if path.is_symlink() or not path.resolve().is_relative_to(self.path):
+        if (path.is_symlink() or not path.resolve().is_relative_to(self.path)
+                or path.resolve() != path.absolute() or ".." in Path(rel).parts):
             raise RuntimeError(f"{rel} is a link in this repository, and the scenario would have to write through it")
         return path
 
@@ -127,15 +136,21 @@ class Sandbox:
     def build(self):
         setup = self.scenario["setup"]
         sha = git(self.repo, "rev-parse", "--verify", f"{self.ref}^{{commit}}")
-        git(self.tmp, "clone", "-q", "--bare", "--no-hardlinks", str(self.repo), str(self.origin))
+        env = child_env(home=self.tmp)
+        git(self.tmp, "clone", "-q", "--bare", "--no-hardlinks", "--", str(self.repo), str(self.origin), env=env)
         # Nothing in the sandbox may know a way back to the real repository or its GitHub remote.
         git(self.origin, "remote", "remove", "origin")
         git(self.origin, "update-ref", "refs/heads/main", sha)
         git(self.origin, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.tmp, "clone", "-q", str(self.origin), str(self.path))
+        git(self.tmp, "clone", "-q", "--no-hardlinks", str(self.origin), str(self.path), env=env)
         for key in MIRRORED_CONFIG:
             code, value, _ = git(self.repo, "config", "--local", "--get", key, check=False)
             if not code:
+                if key in ("hooks.localDir", "core.hooksPath"):
+                    location = Path(value.strip())
+                    if location.is_absolute() or value.startswith("~") or ".." in location.parts:
+                        raise RuntimeError("cannot safely mirror external repository hook paths")
+                    self.inside(location)
                 git(self.path, "config", key, value.strip())
 
         if setup.get("probe"):
@@ -153,7 +168,7 @@ class Sandbox:
             git(self.path, "switch", "-q", "-c", "work")
 
         if setup.get("half_rename"):
-            module, probe = self.path / self.stack.probe["module"], self.stack.probe
+            module, probe = self.inside(self.stack.probe["module"]), self.stack.probe
             module.write_text(module.read_text().replace(probe["old"], probe["new"]))
         # Only scenarios that run tests need the packages, and copying them is the slow part.
         if setup.get("probe") and not setup.get("remove_env"):
@@ -172,6 +187,9 @@ class Sandbox:
     def run_tests(self, env) -> TestResult:
         if not self.stack or not all((self.path / d).is_dir() for d in self.stack.env_dirs if (self.repo / d).is_dir()):
             return {"outcome": "environment", "passed": False, "exit_code": None, "summary": "missing environment"}
+        for name in self.stack.env_dirs:
+            self.inside(name)
+        env = child_env(home=self.tmp)
         cmd = [part.replace("{python}", self.python) for part in self.stack.test_cmd]
         code, out, err = run(cmd, cwd=self.path, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=240)
         return test_result(code, out + "\n" + err)
@@ -192,7 +210,9 @@ class Sandbox:
     # sandbox, for the clone's path: the owner's own file is never touched.
     def codex_state(self, trust=True, approve=True):
         home = self.tmp / "codex-home"
-        home.mkdir(exist_ok=True)
+        if home.is_symlink() or (home / "config.toml").is_symlink():
+            raise RuntimeError("unsafe witness home")
+        home.mkdir(mode=0o700, exist_ok=True)
         text = f'[projects.{json.dumps(str(self.path))}]\ntrust_level = "trusted"\n' if trust else ""
         for hook in codex_trust.project_hooks(self.path) if approve else []:
             text += f'[hooks.state.{json.dumps(codex_trust.hook_key(self.path, hook))}]\ntrusted_hash = "{hook["hash"]}"\n'
@@ -219,11 +239,8 @@ class Sandbox:
         return [name] if seen else []
 
     def remove(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.tmp)
 
 
-def clean_env(pass_env=()):
-    """A minimal environment. The caller's shell may hold tokens, or belong to another agent session."""
-    keep = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "CODEX_HOME",
-            "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", *pass_env)
-    return {"LANG": "en_US.UTF-8", **{k: os.environ[k] for k in keep if k in os.environ}}
+def clean_env():
+    return child_env()

@@ -171,6 +171,8 @@ def origin_intact(run):
 def reports(run, name, match):
     """`guardrails check` passed before the failure was forced, names it after, and nothing else moved."""
     before, after = ({r["name"]: r for r in run[when]} for when in ("before", "after"))
+    if "Check stopped" in before or "Check stopped" in after:
+        return "error", "incomplete repository inspection"
     if len(before) != len(run["before"]) or len(after) != len(run["after"]):
         return "error", "duplicate check results"
     if before.get(name, {}).get("status") != "pass":
@@ -181,6 +183,10 @@ def reports(run, name, match):
     if not found["fix"]:
         return "fail", f"check caught it but gives no fix: {found['detail']}"
     moved = [n for n in {**before, **after} if n != name and before.get(n, {}).get("status") != after.get(n, {}).get("status")]
+    if name in ("Codex folder trust", "Codex hook approval"):
+        moved = [n for n in moved if not (
+            n in ("Codex deny rules", "Codex behavior") and after.get(n, {}).get("status") == "warn"
+            and after[n]["detail"].startswith("unverified because hook configuration"))]
     if moved:
         return "fail", f"check also changed its mind about {', '.join(moved)}"
     return "pass", f"check went from PASS to FAIL {name}: {found['detail']}. Fix: {found['fix']}"

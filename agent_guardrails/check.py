@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from . import codex_trust
-from .util import RepositoryError, data_path, git, run
+from .util import RepositoryError, child_env, data_path, git, run
 
 # Claude Code 2.1.337. A name missing here only warns: newer versions add events.
 CLAUDE_EVENTS = set("""ConfigChange CwdChanged DirectoryAdded Elicitation ElicitationResult FileChanged InstructionsLoaded Interrupt
@@ -56,8 +56,8 @@ def hook_event(event, cwd, command="true"):
     return data
 
 
-def run_hook(command, event, clone, tool_command="true", timeout=60):
-    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(clone)}
+def run_hook(command, event, clone, tool_command="true", timeout=60, user=False):
+    env = {**child_env(home=None if user else clone.parent), "CLAUDE_PROJECT_DIR": str(clone)}
     return run(["/bin/sh", "-c", command], cwd=clone, env=env,
                stdin=json.dumps(hook_event(event, clone, tool_command)), timeout=min(timeout or 60, 60))
 
@@ -77,12 +77,17 @@ def output_problem(event, stdout):
 def make_clone(repo, tmp):
     """A clone with nothing changed against origin/main, plus the agent config on disk, committed or not."""
     clone = Path(tmp) / repo.name
-    git(tmp, "clone", "-q", "--no-hardlinks", str(repo), str(clone))
-    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    env = child_env(home=tmp)
+    git(tmp, "clone", "-q", "--no-hardlinks", "--", str(repo), str(clone), env=env)
+    git(clone, "config", "--remove-section", "remote.origin", env=env)
+    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
     for rel in (".codex", ".claude/hooks", ".claude/settings.json"):
         src, dst = repo / rel, clone / rel
-        if not dst.resolve().is_relative_to(clone.resolve()):
-            continue  # a committed link that leaves the repository: never write through it
+        for path in (src, dst):
+            if path.parent.is_symlink() or path.is_symlink():
+                raise RepositoryError("unsafe hook configuration link")
+            if path.is_dir() and any(p.is_symlink() for p in path.rglob("*")):
+                raise RepositoryError("unsafe nested hook link")
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
         elif src.is_file():
@@ -101,7 +106,7 @@ def check_files(out, repo):
     if not claude.is_file():
         out.add("fail", "CLAUDE.md", "missing, so Claude Code loads no project rules",
                 "add CLAUDE.md (one line, @AGENTS.md, is enough when AGENTS.md exists)")
-    elif agents.is_file() and "@AGENTS.md" not in claude.read_text() and not claude.is_symlink():
+    elif agents.is_file() and not claude.is_symlink() and "@AGENTS.md" not in claude.read_text():
         out.add("warn", "CLAUDE.md", "does not import AGENTS.md, so the two can drift", "add a line: @AGENTS.md")
     else:
         out.add("pass", "CLAUDE.md", "present")
@@ -142,7 +147,7 @@ def check_scripts(out, repo, hooks):
             if rel in names:
                 continue
             names.add(rel)
-            if not script.is_file():
+            if not script.resolve().is_relative_to(repo) or not script.is_file():
                 bad.append(f"{rel} is missing")
                 continue
             interpreted = re.search(r"(python3?|bash|sh)\b[^|;&]*" + re.escape(rel), command)
@@ -153,7 +158,8 @@ def check_scripts(out, repo, hooks):
                 parse = [sys.executable, "-IBc", "import ast,sys; ast.parse(open(sys.argv[1]).read())", str(script)]
             else:
                 parse = ["bash", "-n", str(script)]
-            if run(parse)[0]:
+            code, _, _ = run(parse)
+            if code:
                 bad.append(f"{rel} does not parse")
     if bad:
         out.add("fail", "Hook scripts", "; ".join(bad), "chmod +x the script, or fix the path or syntax error")
@@ -164,24 +170,32 @@ def check_scripts(out, repo, hooks):
 def check_noop(out, clone, hooks):
     bad = []
     for label, event, command, timeout in hooks:
-        code, stdout, stderr = run_hook(command, event, clone, timeout=timeout)
+        code, stdout, _ = run_hook(command, event, clone, timeout=timeout)
         problem = f"exits {code}" if code else output_problem(event, stdout)
         if problem:
-            last = (stderr.strip().splitlines() or [""])[-1][:160]
-            bad.append(f"{label} {event} {problem}{': ' + last if last else ''}")
+            bad.append(f"{label} {event} {problem}")
     if bad:
         out.add("fail", "Hooks on a no-op", "; ".join(bad), "a hook must exit 0 when there is nothing to check")
     elif hooks:
         out.add("pass", "Hooks on a no-op", f"{len(hooks)} hooks exit 0 when nothing changed")
 
 
-def denies(hooks, clone, command):
+def denies(hooks, clone, command, user=False):
     """Whether any PreToolUse hook refuses the command, by exit code 2 or by a JSON decision."""
     for event, matcher, hook in hooks:
         if event == "PreToolUse" and codex_trust.matches(matcher, "Bash"):
-            code, stdout, _ = run_hook(hook, "PreToolUse", clone, command)
-            if code == 2 or (not code and re.search(r'"permissionDecision"\s*:\s*"deny"', stdout)):
+            code, stdout, _ = run_hook(hook, "PreToolUse", clone, command, user=user)
+            if code == 2:
                 return True
+            if not code:
+                try:
+                    data = json.loads(stdout)
+                    decision = data.get("hookSpecificOutput", data)
+                    if (decision.get("hookEventName", event) == event
+                            and decision.get("permissionDecision") == "deny"):
+                        return True
+                except (ValueError, AttributeError):
+                    continue
     return False
 
 
@@ -218,7 +232,7 @@ def check_claude(out, repo, clone):
         user = {}
     if denies([(e, m, h["command"]) for e, m, h in hooks], clone, DENY_SAMPLE):
         out.add("pass", "Claude PreToolUse deny hook", "the repository's hook refuses a sample force-push to main")
-    elif denies([(e, m, h["command"]) for e, m, h in claude_hooks(user)], clone, DENY_SAMPLE):
+    elif denies([(e, m, h["command"]) for e, m, h in claude_hooks(user)], clone, DENY_SAMPLE, user=True):
         out.add("warn", "Claude PreToolUse deny hook",
                 "only in ~/.claude/settings.json: it works here, but not in cloud sessions or on another machine",
                 "add a PreToolUse hook to the repository's .claude/settings.json, or accept the gap")
@@ -254,22 +268,19 @@ def check_codex(out, repo, clone, rules, home):
     # Behaviour, not text: every Claude command rule must be refused by the Codex hook as well.
     commands = [(r, sample_command(m[1])) for r in rules if (m := re.fullmatch(r"Bash\((.*)\)", r, re.S))]
     deny = [(h["event"], h["matcher"], h["command"]) for h in hooks]
-    if commands and "PreToolUse" in events:
-        gaps = [rule for rule, command in commands if not denies(deny, clone, command)]
-        if gaps:
-            out.add("fail", "Codex deny rules", f"{len(gaps)} of {len(commands)} Claude command rules not refused: "
-                    + ", ".join(gaps[:3]), "make the Codex PreToolUse hook read .claude/settings.json")
-        else:
-            out.add("pass", "Codex deny rules", f"all {len(commands)} Claude command rules are refused by the Codex hook")
+    def unverified():
+        out.add("warn", "Codex deny rules" if commands and "PreToolUse" in events else "Codex behavior",
+                "unverified because hook configuration, trust or approval is unavailable")
+        return []
 
     try:
         config = codex_trust.user_config(home)
     except ValueError as error:
         out.add("fail", "Codex trust", f"the user config.toml does not parse ({error})", "fix it")
-        return []
+        return unverified()
     if config is None:
         out.add("warn", "Codex trust", "Codex is not set up on this machine, so nothing to verify", "")
-        return [("Codex", h["event"], h["command"], h["timeout"]) for h in hooks]
+        return unverified()
     if off := codex_trust.hooks_off(config, repo):
         out.add("fail", "Codex hooks feature", f"hooks are switched off: {off}", "remove that line")
     trust = codex_trust.folder_trust(config, repo)
@@ -292,6 +303,16 @@ def check_codex(out, repo, clone, rules, home):
                 f"run codex in {repo}, type /hooks, read and approve each one, then run this check again")
     elif states:
         out.add("pass", "Codex hook approval", f"all {len(states)} approved, and unchanged since")
+    if problems or off or trust != "trusted" or waiting:
+        return unverified()
+    if commands and "PreToolUse" in events:
+        gaps = [rule for rule, command in commands if not denies(deny, clone, command)]
+        if gaps:
+            out.add("fail", "Codex deny rules", f"{len(gaps)} of {len(commands)} Claude command rules not refused: "
+                    + "check the corresponding Bash rules", "make the Codex PreToolUse hook read .claude/settings.json")
+        else:
+            out.add("pass", "Codex deny rules", f"all {len(commands)} Claude command rules are refused by the Codex hook")
+
     return [("Codex", h["event"], h["command"], h["timeout"]) for h in hooks]
 
 
@@ -321,7 +342,8 @@ def check_identity(out, repo, clone):
     if not guard.is_absolute() or not guard.is_file():
         out.add("fail", name, "missing or invalid guard script", "set guardrails.script to the absolute guard.sh path")
         return
-    env = {**os.environ, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
+    env = {**child_env("ALLOWED_COMMIT_EMAILS", home=clone.parent), "GIT_AUTHOR_EMAIL": email,
+           "GIT_COMMITTER_EMAIL": email, "GIT_AUTHOR_NAME": "Guard check", "GIT_COMMITTER_NAME": "Guard check"}
     code, _, err = run(["bash", str(guard), "staged"], cwd=clone, env=env)
     rejected = "identity not on the allowlist" in err
     receipt = "guard: ok (staged)"

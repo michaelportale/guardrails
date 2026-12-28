@@ -431,6 +431,7 @@ class EvalTests(FixtureCase):
         shutil.copy(Path(__file__).parent / "fake_claude.py", bin_dir / "claude")
         os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
         self.config = cli.load_config(None)
+        self.enterContext(mock.patch.object(agents, "version", return_value="offline"))
 
     def eval(self, mode, *names):
         (Path.home() / "fake-mode").write_text(mode)

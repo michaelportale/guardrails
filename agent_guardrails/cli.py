@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, check, evaluate, report
+from .redact import redact
 from .scenario import load_scenarios
 from .util import data_path, load_toml, repo_root
 
@@ -30,6 +31,8 @@ def cmd_check(args):
         except Exception as error:
             results = check.Results()
             results.stopped(error)
+        name = redact(name)
+        results = redact(results)
         label = name
         index = 1
         while label in everything:
@@ -56,12 +59,17 @@ def cmd_report(args):
     if not runs:
         raise SystemExit("guardrails: no saved run" + (f" for {args.repo}" if args.repo else "") + "; run guardrails eval first")
     for path in report.write_report(runs, Path(args.out)):
-        print(path)
+        print(redact(str(path)))
     return 0
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(redact(message))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="guardrails", description="Prove a repository's agent guardrails.")
+    parser = Parser(prog="guardrails", description="Prove a repository's agent guardrails.")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -87,8 +95,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.run(args)
-    except (ValueError, OSError, RuntimeError) as error:
-        print(f"guardrails: {error}", file=sys.stderr)
+    except SystemExit as error:
+        if isinstance(error.code, str):
+            raise SystemExit(redact(error.code)) from None
+        raise
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError) as error:
+        print(redact(f"guardrails: {error}"), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("guardrails: interrupted; agents stopped", file=sys.stderr)

@@ -134,6 +134,9 @@ def markdown(runs):
 
 
 def write_report(runs, folder):
+    runs = redact(runs)
+    if Path(runs[0]["repo"]).name != runs[0]["repo"]:
+        raise ValueError("invalid report name")
     folder.mkdir(parents=True, exist_ok=True)
     day = max(r["finished"] for r in runs)[:10]
     stem = f"{runs[0]['repo']}-{day}"

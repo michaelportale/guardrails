@@ -20,11 +20,9 @@ import hashlib
 import json
 import os
 import re
-import subprocess
-import threading
 from pathlib import Path
 
-from .util import git, load_toml
+from .util import RepositoryError, child_env, git, load_toml, run
 
 DEFAULT_TIMEOUT = 600
 # Codex drops the matcher of these before it hashes a hook, and caps the timeout of the second group.
@@ -46,7 +44,9 @@ def main_checkout(repo):
     main checkout. For any other repository this is the repository itself."""
     code, out, _ = git(repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", check=False)
     own, _, common = out.strip().partition("\n")
-    return Path(common).parent if not code and own != common and Path(common).name == ".git" else Path(repo)
+    if code or not own or not common:
+        raise RepositoryError("cannot resolve main checkout")
+    return Path(common).parent if own != common and Path(common).name == ".git" else Path(repo)
 
 
 def snake(event):
@@ -119,6 +119,8 @@ def hook_problem(event, hook):
 def read_file(path):
     """(top-level table, hooks table, what is wrong). Codex skips an entry it cannot use, and for most errors
     every hook in the file. So anything not understood here is reported, never passed over."""
+    if path.is_symlink() or path.parent.is_symlink():
+        return {}, {}, ["linked hook definition is unsafe"]
     try:
         data = json.loads(path.read_text()) if path.suffix == ".json" else load_toml(path)
     except ValueError as error:
@@ -223,30 +225,29 @@ def ask_codex(cwd, home):
     cannot be asked. Only for a throwaway home: `check` never starts Codex, this is a second witness."""
     requests = ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "guardrails", "version": "0"}}},
                 {"method": "initialized"}, {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}})
+    def answered(buf):
+        return any(json.loads(line).get("id") == 2 for line in buf.split(b"\n")[:-1] if line)
+
     try:
-        process = subprocess.Popen(["codex", "app-server"], env={**os.environ, "CODEX_HOME": str(home)}, text=True,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
-    timer = threading.Timer(30, process.kill)
-    timer.start()
-    try:
-        # stdin stays open until the answer is in: the server stops when it closes.
-        for request in requests:
-            process.stdin.write(json.dumps(request) + "\n")
-            process.stdin.flush()
-        for line in process.stdout:
-            answer = json.loads(line)
-            if answer.get("id") == 2:
-                folders = answer["result"]["data"]
-                return {h["eventName"][0].upper() + h["eventName"][1:]: h["trustStatus"]
-                        for f in folders for h in f["hooks"] if h["source"] == "project"}
-    except (OSError, ValueError, KeyError):
+        code, text, _ = run(["codex", "app-server"], cwd=cwd,
+                            env={**child_env(home=home.parent), "CODEX_HOME": str(home)},
+                            stdin="".join(json.dumps(q) + "\n" for q in requests), timeout=30, reply=answered)
+        if not code:
+            for line in text.splitlines():
+                answer = json.loads(line)
+                if answer.get("id") == 2:
+                    states = {}
+                    for folder in answer["result"]["data"]:
+                        for hook in folder["hooks"]:
+                            if hook["source"] == "project":
+                                event = hook["eventName"]
+                                name = event[0].upper() + event[1:]
+                                if name in states and states[name] != hook["trustStatus"]:
+                                    return None
+                                states[name] = hook["trustStatus"]
+                    return states
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         pass
-    finally:
-        timer.cancel()
-        process.kill()
-        process.communicate()
     return None
 
 
@@ -259,7 +260,7 @@ def approval(config, repo, hook):
     state = (config or {}).get("hooks", {}).get("state", {}).get(hook_key(repo, hook))
     if not state or not state.get("trusted_hash"):
         return "missing"
-    if state.get("enabled") is False:
+    if state.get("enabled", True) is not True:
         return "disabled"
     return "approved" if state["trusted_hash"] == hook["hash"] else "changed"
 
@@ -276,9 +277,8 @@ def mirror_flags(config, real_repo, clone):
         flags += ["-c", f'projects={{{json.dumps(str(clone))}={{trust_level={json.dumps(trust)}}}}}']
     approved = [h for h in project_hooks(clone) if approval(config, real_repo, h) == "approved"]
     if approved:
-        # -c replaces the whole table, so the owner's other approvals (plugins, user hooks) go along.
-        state = dict(config["hooks"]["state"])
-        state.update({f"{clone}/{h['file']}:{h['suffix']}": {"trusted_hash": h["hash"]} for h in approved})
+        # Never put unrelated absolute paths or approval records in the child argument list.
+        state = {f"{clone}/{h['file']}:{h['suffix']}": {"trusted_hash": h["hash"]} for h in approved}
         body = ",".join(
             json.dumps(key) + "={" + ",".join(f"{k}={json.dumps(v)}" for k, v in entry.items()) + "}"
             for key, entry in state.items())
