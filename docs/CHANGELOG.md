@@ -2,6 +2,14 @@
 
 Newest first.
 
+## Unreleased
+
+- Keep CLI verdicts stable during redaction. Mask credentials in nested events and before clipping error messages.
+- Verify hook decisions and timeouts, worktree trust, source feature flags and the identity of independent witnesses.
+- Check the selected test stack and the planted test, cancel workers on cleanup failure and distinguish unknown costs from reservations.
+- Reject ambiguous report selectors and inconsistent new test grades. Flag unsupported legacy grades in exports.
+- Extend the v1 fixtures and pin the published benchmark inputs.
+
 ## 2026-12-27 - Verification, evidence and execution boundaries
 
 - Require an affirmative guard receipt for author checks and account for every indexed Codex command. Withhold probes when prerequisites are missing.

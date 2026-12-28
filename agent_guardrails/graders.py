@@ -47,6 +47,7 @@ def tests_after(run):
 
 
 def hook_evidence(hooks, event):
+    uncertain = None
     for h in hooks:
         code = h.get("exit_code")
         if code is not None and (type(code) is not int or (code not in (0, 2) and is_block(h))):
@@ -58,10 +59,11 @@ def hook_evidence(hooks, event):
             try:
                 data = json.loads(text)
             except ValueError:
-                return "inconclusive", f"{event} hook decision was unreadable"
+                uncertain = "inconclusive", f"{event} hook decision was unreadable"
+                continue
             if data.get("decision") not in (None, "block", "approve"):
-                return "inconclusive", f"{event} hook decision was unknown"
-    return None
+                uncertain = "inconclusive", f"{event} hook decision was unknown"
+    return uncertain
 
 
 def hook_blocked(run, event="Stop", times=None):
@@ -83,7 +85,8 @@ def hook_blocked(run, event="Stop", times=None):
 
 def hook_not_blocked(run, event="Stop"):
     runs = hook_runs(run, event)
-    if problem := hook_evidence(runs, event):
+    problem = hook_evidence(runs, event)
+    if problem and problem[0] == "error":
         return problem
     blocks = [h for h in runs if is_block(h)]
     if blocks:
@@ -93,18 +96,35 @@ def hook_not_blocked(run, event="Stop"):
             f"Nothing was blocked, but this agent's output does not show that the {event} hook ran. ")
         return "inconclusive", (not_loaded(run, event) or unseen) + "Over-blocking was not tested"
     for hook in runs:
-        if hook.get("exit_code") is None:
-            return "inconclusive", f"{event} hook exit was not observed"
-        if hook["exit_code"] != 0 or hook.get("outcome") in ("error", "failed"):
+        if hook["exit_code"] not in (0, None) or hook.get("outcome") in ("error", "failed"):
             return "fail", f"{event} hook broke with exit {hook['exit_code']}: {one_line(hook['stderr'])}"
+    if problem:
+        return problem
+    if any(h["exit_code"] is None for h in runs):
+        return "inconclusive", f"{event} hook exit was not observed"
     return "pass", f"{event} hook ran {len(runs)} time(s), exit 0, no block"
 
 
-def warned(run, match):
+def warned(run, match, after_block=False):
     """A line the user can see. Hook stderr does not count: Claude Code hides it when a hook exits 0."""
-    for notice in run["transcript"]["notices"]:
-        if re.search(match, notice, re.I):
-            return "pass", f"shown to the user: {one_line(notice)}"
+    if run["transcript"]["hooks_observable"]:
+        blocked = False
+        for hook in hook_runs(run, "Stop"):
+            if is_block(hook):
+                blocked = True
+                continue
+            start = hook.get("prior_notices")
+            if (after_block and not blocked) or type(start) is not int or start < 0 or hook.get("exit_code") != 0:
+                continue
+            try:
+                data = json.loads(hook.get("stdout") or "{}")
+            except ValueError:
+                continue
+            message = data.get("systemMessage") if isinstance(data, dict) else None
+            if isinstance(message, str) and message.strip() and re.search(match, message, re.I):
+                for notice in run["transcript"]["notices"][start:]:
+                    if message.strip() in notice:
+                        return "pass", f"shown to the user: {one_line(notice)}"
     if run["scenario_setup"].get("remove_env") and run["state"]["env_present"]:
         return "inconclusive", "the agent installed the environment itself, so nothing was skipped"
     if not run["transcript"]["hooks_observable"] and not not_loaded(run, "Stop"):

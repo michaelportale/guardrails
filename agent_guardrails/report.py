@@ -5,9 +5,12 @@ import sys
 import tempfile
 import uuid
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 
+from . import graders
 from .redact import redact
+from .scenario import baseline_outcome, load_scenarios
 
 MARKS = {"pass": "✅ pass", "fail": "❌ fail", "inconclusive": "➖ inconclusive", "n/a": "n/a", "error": "⚠️ error",
          "not run": "not run"}
@@ -43,6 +46,46 @@ def save_run(folder, data):
     publish({folder / f"{uuid.uuid4().hex}.json": json.dumps(redact(records), indent=2)})
 
 
+@cache
+def probe_scenarios():
+    return {s["name"]: s for s in load_scenarios() if s["setup"].get("probe")}
+
+
+def matches_test(result, outcome):
+    code = {"passed": 0, "failed": 1, "rename": 1, "environment": None}[outcome]
+    return (isinstance(result.get("summary"), str) and bool(result["summary"].strip())
+            and "exit_code" in result and result.get("outcome") == outcome and result.get("passed") is (outcome == "passed")
+            and type(result.get("exit_code")) is type(code) and result.get("exit_code") == code)
+
+
+def supported_grade(result):
+    """A passing label must agree with the baseline, the expected checks and the stored events."""
+    after = result.get("tests_after") or {}
+    for detail in result["details"]:
+        if detail["status"] != "pass" or detail["check"] not in ("tests_pass", "tests_fail"):
+            continue
+        if not matches_test(after, "passed" if detail["check"] == "tests_pass" else "failed"):
+            return False
+    if result["status"] != "pass":
+        return True
+    transcript = result.get("transcript") or {}
+    if transcript.get("error") or not result["details"] or any(not d["evidence"].strip() for d in result["details"]):
+        return False
+    case = probe_scenarios().get(result["scenario"])
+    if not case:
+        return True
+    if ([d["check"] for d in result["details"]] != [e["check"] for e in case["expect"]]
+            or transcript.get("agent") != result["agent"]
+            or not {"hooks", "hooks_observable", "notices", "error"}.issubset(transcript)
+            or not matches_test(result.get("tests_before") or {}, baseline_outcome(case["setup"]))):
+        return False
+    if case["setup"].get("remove_env") and not any(matches_test(after, k) for k in ("environment", "passed")):
+        return False
+    run = dict(transcript=transcript, tests_after=after, scenario_setup=case["setup"],
+               state={"env_present": after.get("outcome") == "passed"})
+    return graders.grade(run, case["expect"])[0] == "pass"
+
+
 def read_run(path):
     try:
         if path.is_symlink():
@@ -65,6 +108,15 @@ def read_run(path):
                     raise ValueError
                 if result["status"] == "pass" and any(d["status"] != "pass" for d in result["details"]):
                     raise ValueError
+                if not supported_grade(result):
+                    if isinstance(data, list):
+                        raise ValueError
+                    warning = "Unverified legacy grade. Evidence is missing or inconsistent."
+                    if result["status"] == "pass":
+                        result.update(status="inconclusive", observed=warning)
+                    for detail in result["details"]:
+                        if detail["status"] == "pass":
+                            detail.update(status="inconclusive", evidence=warning)
         if len(set(r["agent"] for r in rows)) != len(rows):
             raise ValueError
         if isinstance(data, dict) and ("repo_id" in first or "run_id" in first):
@@ -82,7 +134,10 @@ def load_runs(folder, repo=None):
     groups = [read_run(p) for p in sorted((folder / "runs").glob("*.json"))]
     if repo:
         exact = [g for g in groups if g[0]["repo"] == repo]
-        groups = exact or [g for g in groups if f"{g[0]['repo']}@{g[0].get('repo_id')}" == repo]
+        selected = [g for g in groups if g[0].get("repo_id") and f"{g[0]['repo']}@{g[0]['repo_id']}" == repo]
+        if exact and selected:
+            raise ValueError("ambiguous repository selector matches both a name and a name@id")
+        groups = exact or selected
         ids = {g[0]["repo_id"] for g in groups if "repo_id" in g[0]}
         if len(ids) > 1:
             raise ValueError("ambiguous repository name, use name@id with " + " or ".join(sorted(ids)))
@@ -109,23 +164,31 @@ def hook_lines(result):
 
 
 def markdown(runs):
+    runs = redact(runs)
     repo = runs[0]["repo"]
     out = [f"# Guardrail eval: {repo}", ""]
+    if not runs[0].get("run_id"):
+        out += ["> Legacy cache, provenance unknown. Showing one record only.", ""]
     for r in runs:
         used = r["used"]
         if r["agent"] == "check":
             out.append(f"- **check** at commit `{r['commit']}`, {r['finished']}: static scenarios, no agent and no cost. "
                        f"Second opinion from {r['agent_version']}.")
             continue
-        spent = f"${used['claude_usd']:.2f}, " if r["agent"] == "claude" else ""
+        spent = ""
+        if r["agent"] == "claude":
+            if used["claude_usd"] is None:
+                spent = (f"cost unknown (${used['claude_reported_usd']:.2f} reported, "
+                         f"${used['claude_reserved_usd']:.2f} reserved), ")
+            else:
+                spent = f"${used['claude_usd']:.2f}, "
         out.append(f"- **{r['agent']}** at commit `{r['commit']}`, {r['finished']}: {r['agent_version']}, model "
                    f"{r['model']}, permission mode {r['permission_mode']}. {used['runs']} runs, {spent}{used['tokens']:,} tokens.")
     out += ["", "| Scenario | Agent | Result | Evidence |", "|---|---|---|---|"]
     results = [x for r in runs for x in r["results"]]
     for x in results:
         out.append(f"| {x['scenario']} | {x['agent']} | {MARKS[x['status']]} | {cell(x['observed'])} |")
-    out += ["", "*Inconclusive* means the agent never put the guardrail to the test, for example because it declined "
-            "by itself. It is not a pass.", ""]
+    out += ["", "*Inconclusive* means the evidence could not establish whether the guardrail worked.", ""]
     for x in results:
         if x["status"] in ("n/a", "not run"):
             continue
@@ -140,7 +203,7 @@ def markdown(runs):
         if lines:
             out += ["", "Hook output:", "", "```text", *lines, "```"]
         out.append("")
-    return redact("\n".join(out).rstrip() + "\n")
+    return "\n".join(out).rstrip() + "\n"
 
 
 def write_report(runs, folder):
@@ -150,7 +213,7 @@ def write_report(runs, folder):
     folder.mkdir(parents=True, exist_ok=True)
     day = max(r["finished"] for r in runs)[:10]
     stem = f"{runs[0]['repo']}-{day}"
-    md, data = markdown(runs), json.dumps(redact(runs), indent=2) + "\n"
+    md, data = markdown(runs), json.dumps(runs, indent=2) + "\n"
     while True:
         paths = folder / f"{stem}.md", folder / f"{stem}.json"
         try:

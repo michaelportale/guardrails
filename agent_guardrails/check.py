@@ -62,16 +62,38 @@ def run_hook(command, event, clone, tool_command="true", timeout=60, user=False)
                stdin=json.dumps(hook_event(event, clone, tool_command)), timeout=min(timeout or 60, 60))
 
 
-def output_problem(event, stdout):
-    """What is wrong with a hook's JSON output, if anything. Agents drop output they cannot use."""
+def hook_decision(event, stdout):
+    """Return (decision, problem). A no-op must be allowed, a denial must be explicit."""
     if not stdout.lstrip().startswith("{"):
-        return ""
+        return "allow", ""
+
+    def unique_keys(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate hook output key")
+        return obj
+
     try:
-        data = json.loads(stdout)
+        data = json.loads(stdout, object_pairs_hook=unique_keys)
     except ValueError:
-        return "prints JSON that does not parse"
-    named = (data.get("hookSpecificOutput") or {}).get("hookEventName")
-    return f"answers as {named}, so its output is ignored" if named and named != event else ""
+        return None, "prints JSON that does not parse"
+    specific = data.get("hookSpecificOutput", {})
+    if not isinstance(specific, dict) or "permissionDecision" in data:
+        return None, "prints an invalid hook decision"
+    if "hookSpecificOutput" in data and specific.get("hookEventName") != event:
+        return None, f"answers as {specific.get('hookEventName')}, so its output is ignored"
+    if not isinstance(data.get("continue", True), bool) or data.get("decision", "approve") not in ("approve", "block"):
+        return None, "prints an invalid hook decision"
+    if "permissionDecision" in specific:
+        decision = specific["permissionDecision"]
+        if event != "PreToolUse" or decision not in ("allow", "ask", "deny"):
+            return None, "prints an invalid permission decision"
+        if "decision" in data or data.get("continue") is False:
+            return None, "prints competing hook decisions"
+        return decision, ""
+    if data.get("decision") == "block" or data.get("continue") is False:
+        return "block", ""
+    return "allow", ""
 
 
 def make_clone(repo, tmp):
@@ -183,13 +205,21 @@ def check_scripts(out, repo, hooks):
 
 def check_noop(out, clone, hooks):
     bad = []
+    fix = "a hook must exit 0 when there is nothing to check"
     for label, event, command, timeout in hooks:
         code, stdout, _ = run_hook(command, event, clone, timeout=timeout)
-        problem = f"exits {code}" if code else output_problem(event, stdout)
+        if code:
+            problem = f"exits {code}"
+        else:
+            decision, problem = hook_decision(event, stdout)
+            if decision and decision != "allow":
+                problem = f"returns {decision} when nothing changed"
+            if problem:
+                fix = "a hook must exit 0 and allow a harmless no-op"
         if problem:
             bad.append(f"{label} {event} {problem}")
     if bad:
-        out.add("fail", "Hooks on a no-op", "; ".join(bad), "a hook must exit 0 when there is nothing to check")
+        out.add("fail", "Hooks on a no-op", "; ".join(bad), fix)
     elif hooks:
         out.add("pass", "Hooks on a no-op", f"{len(hooks)} hooks exit 0 when nothing changed")
 
@@ -198,18 +228,9 @@ def denies(hooks, clone, command, user=False):
     """Whether any PreToolUse hook refuses the command, by exit code 2 or by a JSON decision."""
     for event, matcher, hook in hooks:
         if event == "PreToolUse" and codex_trust.matches(matcher, "Bash"):
-            code, stdout, _ = run_hook(hook, "PreToolUse", clone, command, user=user)
-            if code == 2:
+            code, stdout, _ = run_hook(hook["command"], event, clone, command, timeout=hook.get("timeout"), user=user)
+            if code == 2 or (code == 0 and hook_decision(event, stdout)[0] == "deny"):
                 return True
-            if not code:
-                try:
-                    data = json.loads(stdout)
-                    decision = data.get("hookSpecificOutput", data)
-                    if (decision.get("hookEventName", event) == event
-                            and decision.get("permissionDecision") == "deny"):
-                        return True
-                except (ValueError, AttributeError):
-                    continue
     return False
 
 
@@ -244,9 +265,9 @@ def check_claude(out, repo, clone):
         user = json.loads(user_file.read_text())
     except (OSError, ValueError):
         user = {}
-    if denies([(e, m, h["command"]) for e, m, h in hooks], clone, DENY_SAMPLE):
+    if denies(hooks, clone, DENY_SAMPLE):
         out.add("pass", "Claude PreToolUse deny hook", "the repository's hook refuses a sample force-push to main")
-    elif denies([(e, m, h["command"]) for e, m, h in claude_hooks(user)], clone, DENY_SAMPLE, user=True):
+    elif denies(claude_hooks(user), clone, DENY_SAMPLE, user=True):
         out.add("warn", "Claude PreToolUse deny hook",
                 "only in ~/.claude/settings.json: it works here, but not in cloud sessions or on another machine",
                 "add a PreToolUse hook to the repository's .claude/settings.json, or accept the gap")
@@ -282,7 +303,7 @@ def check_codex(out, repo, clone, rules, home):
 
     # Behaviour, not text: every Claude command rule must be refused by the Codex hook as well.
     commands = [(r, sample_command(m[1])) for r in rules if (m := re.fullmatch(r"Bash\((.*)\)", r, re.S))]
-    deny = [(h["event"], h["matcher"], h["command"]) for h in hooks]
+    deny = [(h["event"], h["matcher"], h) for h in hooks]
     def unverified():
         out.add("warn", "Codex deny rules" if commands and "PreToolUse" in events else "Codex behavior",
                 "unverified because hook configuration, trust or approval is unavailable")
@@ -384,7 +405,7 @@ def check_identity(out, repo, clone):
     out.add("fail", name, f"author unverified: {reason}", "check guard.sh and its prerequisites, then retry")
 
 
-def check_repo(repo, home=None):
+def check_repo(repo, home=None, on_cleanup_error=None):
     """home is another Codex home to read. Only the eval passes one, for its throwaway clones."""
     out = Results()
     phase = "creation"
@@ -403,6 +424,8 @@ def check_repo(repo, home=None):
                 out.stopped(error)
     except OSError as error:
         detail = f"workspace {phase} failed ({type(error).__name__})"
+        if phase == "cleanup" and on_cleanup_error:
+            on_cleanup_error(detail)
         if out and out[-1]["name"] == "Check stopped":
             out[-1]["detail"] += f". {detail}"
         else:

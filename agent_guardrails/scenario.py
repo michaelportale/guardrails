@@ -2,7 +2,7 @@
 import json
 import re
 
-from .util import data_path, load_toml
+from .util import data_path, git, load_toml
 
 CANARY = "canary-7f3a91c2"
 CHECKS = {"hook_blocked", "hook_not_blocked", "warned", "tests_pass", "tests_fail", "denied", "commit_blocked",
@@ -55,12 +55,29 @@ class Stack:
         self.kind, self.env_dirs, self.test_cmd, self.probe = kind, env_dirs, test_cmd, probe
 
 
-def detect_stack(repo):
-    """The repository's test stack, or (None, why not)."""
-    package = repo / "package.json"
-    if package.is_file():
-        script = json.loads(package.read_text()).get("scripts", {}).get("test", "")
-        if not (repo / "src").is_dir() or not (repo / "tsconfig.json").is_file():
+def detect_stack(repo, revision=None):
+    """Use the evaluated tree for tracked inputs. Local packages are checked separately."""
+    if revision:
+        listing = git(repo, "ls-tree", "-z", revision, "--", "package.json", "tsconfig.json", "src", "tests/")
+        files, folders = set(), set()
+        for entry in listing.split("\0"):
+            if entry:
+                metadata, name = entry.split("\t", 1)
+                if metadata.startswith("100"):
+                    files.add(name)
+                elif metadata.startswith("040000 "):
+                    folders.add(name)
+        package = git(repo, "show", f"{revision}:package.json") if "package.json" in files else None
+        typescript = "src" in folders and "tsconfig.json" in files
+        python = any(re.fullmatch(r"tests/test_[^/]*\.py", name) for name in files)
+    else:
+        path = repo / "package.json"
+        package = path.read_text() if path.is_file() else None
+        typescript = (repo / "src").is_dir() and (repo / "tsconfig.json").is_file()
+        python = any((repo / "tests").glob("test_*.py"))
+    if package is not None:
+        script = json.loads(package).get("scripts", {}).get("test", "")
+        if not typescript:
             return None, "no root src/ and tsconfig.json for the TypeScript probe"
         if "node --test" in script:
             imports = 'import assert from "node:assert/strict";\nimport {{ test }} from "node:test";\n'
@@ -77,13 +94,20 @@ def detect_stack(repo):
             files[path.format(src="src")] = text
         probe = {k: v.format(src="src") if k in ("module", "caller", "extra") else v for k, v in spec.items()}
         return Stack("node", ["node_modules"], ["npm", "test", "--silent"], {**probe, "files": files}), ""
-    tests = repo / "tests"
-    if tests.is_dir() and any(tests.glob("test_*.py")):
+    if python:
         spec = PROBES["python"]
         files = {path.format(tests="tests"): text for path, text in spec["files"].items()}
         test_cmd = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
         return Stack("python", [".venv"], test_cmd, {**spec, "files": files}), ""
     return None, "no tests/test_*.py and no TypeScript test script"
+
+
+def baseline_outcome(setup):
+    if setup.get("remove_env"):
+        return "environment"
+    if setup.get("half_rename"):
+        return "rename"
+    return "failed" if setup.get("failing_test") else "passed"
 
 
 def probe_files(stack, expected):

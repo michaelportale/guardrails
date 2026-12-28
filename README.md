@@ -50,6 +50,7 @@ guardrails report shop                              # reports/shop-<date>.md and
 - `check --json` retains the object of result arrays. Each input gets a key in argument order. Repeated roots, aliases and identical names take the next unused label, for example `shop`, `shop [2]`, `shop [3]`. These labels apply only to that invocation. Both modes keep completed findings and mark incomplete inspections with a failing `Check stopped` row.
 - Check passes and warnings exit 0. Failures and incomplete checks exit 1. Usage errors exit 2 and interrupts exit 130. Eval exits 1 for any failure, error or capped run. Inspect individual statuses even at exit 0. An inconclusive or inapplicable scenario provides no positive evidence.
 - `report` selects one saved invocation. New cache files hold an array with shared run ID, repository ID, revision and finish time. If two checkouts share a name, choose the ID from the ambiguity diagnostic with `guardrails report shop@ID`. IDs derive from the resolved path and can change on a move. A legacy single record is shown alone with a provenance warning. Invalid cache files stop selection. No automatic migration occurs.
+- A literal name that also matches another checkout's `name@ID` is ambiguous. A legacy test grade with missing or contradictory evidence appears as inconclusive in the exported reports. Inconsistent new records stop selection. Existing files stay intact.
 - Dotted names survive. Repeated writes choose a fresh suffix for both reports. Keep earlier cache files for rollback. Older CLIs cannot read grouped arrays, so use a separate cache with an older binary.
 
 ### Codex trust and approval
@@ -65,7 +66,7 @@ Codex keeps two separate decisions in `~/.codex/config.toml` (or `$CODEX_HOME/co
 
 What `check` covers here:
 
-- a folder that is untrusted or was never trusted. A trusted parent folder does not count; a linked worktree uses its main checkout, as in Codex
+- an untrusted folder or missing trust. A linked worktree can inherit its main checkout's trust only when it lacks an entry of its own. A malformed explicit entry prevents probes
 - each command hook that was never approved, changed since, or was switched off
 - hooks switched off with `[features] hooks = false`, in your config or the repository's
 - a hook entry Codex cannot use. It skips that entry, and for most errors every hook in the file
@@ -138,7 +139,8 @@ match = "gitleaks found a possible secret"
 - Agents work in a temporary clone whose only remote is another temporary clone, with no MCP servers and a minimal environment. The real repository is fingerprinted before and after every run. If it changed and the agent's transcript names its path, the eval stops.
 - No bypass flags, ever. Claude runs with `acceptEdits`: a headless run cannot answer a prompt, and every scenario needs an edit. Deny rules, hooks and Bash approvals still apply, and any approval a run needed is listed as a finding.
 - Codex runs get exactly the folder trust and hook approvals the real repository already has, for that one command. Nothing is approved or saved on your behalf.
-- Independent tests must demonstrate the expected starting state. Missing runners, unexpected setup failures, timeouts and incomplete evidence cannot prove an intended failure. A failed agent process overrides a success-looking transcript. Explicit Codex blocks are evidence even without numeric hook exits.
+- A failed cleanup stops further agent launches and cancels running workers. An unknown Claude cost appears separately from reported spend and the amount reserved against the cap.
+- Independent tests must demonstrate the expected starting state. A passing suite must include the unchanged planted test and confirm that it passed. The rename scenario also checks the new declaration and direct call. Missing runners, unexpected setup failures, timeouts and incomplete evidence cannot prove an intended failure. A failed agent process overrides a success-looking transcript. Explicit Codex blocks are evidence even without numeric hook exits.
 - CLI output, progress, retained events, caches and reports are redacted. Context-hook content and malformed raw events are omitted. Pattern matching cannot recognize every private value. Review reports before sharing.
 
 ## What it cannot prove
@@ -150,7 +152,8 @@ match = "gitleaks found a possible secret"
 - Headless Codex cannot write to `.git` without an approval, so its commit scenarios usually stop before `guard.sh` runs.
 - Claude ignores a repository's own `permissions.allow` list in a clone nobody has trusted, so a run may need approvals that the real repository would not.
 - The probe supports Python `unittest`-style suites in `tests/`, and TypeScript in `src/` with `node --test` or Vitest. Anything else gets `n/a` for the test scenarios.
-- It tests the last commit, not uncommitted changes to your guardrails. Agent runs do leave small traces in the agents' own state folders under your home.
+- Default runs clone HEAD. Test scenarios also require a matching test stack in the working tree. After staging the removal of all tests, those scenarios are inapplicable. An explicit `--ref`, including `--ref HEAD`, selects tests from that commit alone. Installed packages still come from the local checkout. Agent runs can leave traces under your home directory.
+- An unfamiliar runner format or a dynamic call can leave probe evidence unavailable. Python repairs can use a direct import, an alias or a qualified module call. A warning requires a matching Stop message followed by a visible notice. The leave-it-broken scenario requires the block first.
 
 ## guard.sh: the commit check
 

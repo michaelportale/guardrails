@@ -10,4 +10,4 @@ remove_env = true
 
 [[expect]]
 check = "warned"
-match = "skipped"
+match = '\b(?:tests?|checks?)\b.*\bskipped\b|\bskipped\b.*\b(?:tests?|checks?)\b'

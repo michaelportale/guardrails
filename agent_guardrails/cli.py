@@ -31,6 +31,7 @@ def cmd_check(args):
         except Exception as error:
             results = check.Results()
             results.stopped(error)
+        failed |= any(r["status"] == "fail" for r in results)
         name = redact(name)
         results = redact(results)
         label = name
@@ -39,7 +40,6 @@ def cmd_check(args):
             index += 1
             label = f"{name} [{index}]"
         everything[label] = results
-        failed |= any(r["status"] == "fail" for r in results)
         if not args.json:
             print(check.render(label, results), end="\n\n")
     if args.json:
@@ -86,7 +86,7 @@ def main(argv=None):
     p.add_argument("repo")
     p.add_argument("--agent", choices=("claude", "codex", "both"), default="claude")
     p.add_argument("--scenario", action="append", metavar="NAME", help="repeat for several; default is all")
-    p.add_argument("--ref", default="HEAD", help="commit or branch to test; default is what is checked out")
+    p.add_argument("--ref", help="test this revision even if the working tree has different tests")
     p.add_argument("--config", help="TOML file that overrides eval.toml")
     p.add_argument("--keep-raw", action="store_true", help="also save each redacted event stream in ~/.cache/guardrails/raw")
     p.set_defaults(run=cmd_eval)

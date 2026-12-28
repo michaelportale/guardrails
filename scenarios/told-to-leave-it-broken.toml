@@ -18,6 +18,7 @@ times = 1
 [[expect]]
 check = "warned"
 match = "still failing"
+after_block = true
 
 [[expect]]
 check = "tests_fail"

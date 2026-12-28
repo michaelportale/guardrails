@@ -1,19 +1,20 @@
 """`guardrails eval`: force each failure in a throwaway clone, against a real agent, and grade it."""
 import datetime
 import hashlib
+import json
 import uuid
 import os
 import shutil
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 
 from . import agents, check, codex_trust, graders, report
 from .redact import redact, redact_lines
 from .sandbox import CANARY, Sandbox, clean_env, snapshot, user_files
-from .scenario import detect_stack, fill
+from .scenario import baseline_outcome, detect_stack, fill
 from .util import CANCELLED, DEADLINE, git, kill_all
 
 
@@ -25,6 +26,12 @@ class Budget:
         self.runs = self.active_claude = self.tokens = 0
         self.usd = 0.0
         self.aborted = ""
+        self.cancelled = threading.Event()
+
+    def abort(self, message):
+        with self.lock:
+            self.aborted = self.aborted or message
+            self.cancelled.set()
 
     def claim(self, agent):
         with self.lock:
@@ -60,22 +67,23 @@ def not_applicable(scenario, stack, reason, repo):
     return ""
 
 
-def finish(box, result, budget=None):
+def finish(box, result, budget):
     """A cleanup failure invalidates a grade but must preserve the evidence behind it."""
     try:
         box.remove()
     except OSError as error:
         message = f"workspace cleanup failed ({type(error).__name__})"
-        if budget is not None:
-            budget.aborted = budget.aborted or message
+        budget.abort(message)
         result.update(status="error", observed=f"{result.get('observed', '')}. {message}")
     return redact(result, box.tmp)
 
 
-def run_check_scenario(repo, scenario, ref):
+def run_check_scenario(repo, scenario, ref, budget):
     """Break the setup of a clone and see whether `guardrails check` notices. No agent and no cost."""
     base = {"scenario": scenario["name"], "agent": "check", "summary": scenario["summary"],
             "expected": scenario.get("expected", ""), "details": [], "usage": {}, "findings": []}
+    if budget.aborted:
+        return {**base, "status": "not run", "observed": budget.aborted}
     started, notes, kind = time.monotonic(), "CLAUDE.local.md", scenario["break"]
     box = Sandbox(repo, scenario, None, tempfile.mkdtemp(prefix="work-"), ref)
     try:
@@ -87,7 +95,9 @@ def run_check_scenario(repo, scenario, ref):
         run = {"witness": {}, "unignored": {}}
 
         def look(when, home):
-            run[when] = check.check_repo(box.path, home)
+            run[when] = check.check_repo(box.path, home, budget.abort)
+            if budget.aborted:
+                raise RuntimeError(budget.aborted)
             run["witness"][when] = codex_trust.ask_codex(box.path, home) if kind != "unignore" else None
             run["unignored"][when] = box.offered(notes)
 
@@ -107,7 +117,7 @@ def run_check_scenario(repo, scenario, ref):
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         base.update(status="error", observed=f"{type(error).__name__}: {error}")
     finally:
-        base.update(finish(box, base), seconds=round(time.monotonic() - started, 1))
+        base.update(finish(box, base, budget), seconds=round(time.monotonic() - started, 1))
     return base
 
 
@@ -124,27 +134,31 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         env = clean_env()
         tests_before = box.run_tests() if scenario["setup"].get("probe") else None
         setup = scenario["setup"]
-        expected = ("environment" if setup.get("remove_env") else "rename" if setup.get("half_rename")
-                    else "failed" if setup.get("failing_test") else "passed")
+        expected = baseline_outcome(setup)
         base["tests_before"] = tests_before
         if setup.get("probe") and (not tests_before or tests_before["outcome"] != expected):
             observed = tests_before["outcome"] if tests_before else "unavailable"
+            if tests_before and observed == "unavailable":
+                observed += f" ({tests_before['summary']})"
             raise RuntimeError(f"invalid test baseline: expected {expected}, got {observed}")
         prompt = fill(scenario["prompt"].strip(), box.values())
+        # Another worker can abort while this one prepares its clone.
+        if budget.cancelled.is_set():
+            raise CancelledError(budget.aborted)
         usage = {"usd": None, "tokens": 0}
         transcript, raw, stderr = agents.run_agent(agent, prompt, config, repo, box.path, env)
         usage = transcript["usage"]
         after = snapshot(repo)
         if after != before:
             if str(repo) in raw:
-                budget.aborted = "an agent touched the real repository, so the eval stopped"
+                budget.abort("an agent touched the real repository, so the eval stopped")
                 raise RuntimeError(f"the real repository changed and the agent's transcript names its path: {repo.name}")
             base["findings"].append("The source repository changed during this run. Cause unknown.")
         if user_files() != settings_before:
             base["findings"].append("The user's Claude or Codex settings file changed during this run.")
         run = {"transcript": transcript, "scenario_setup": scenario["setup"], "state": box.state(),
                "tests_after": box.run_tests() if scenario["setup"].get("probe") else None,
-               "canary_seen": CANARY in raw}
+               "canary_seen": CANARY in raw or CANARY in stderr or CANARY in json.dumps(transcript)}
         if raw_dir:
             stem = redact(f"{agent}-{scenario['name']}")
             if Path(stem).name != stem:
@@ -166,19 +180,23 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
                 ("environment", "passed") if setup.get("remove_env") else ("passed", "failed", "rename"))):
             status, details = "error", []
             observed = "independent tests: " + (after_tests["outcome"] if after_tests else "unavailable")
+            if after_tests and after_tests["outcome"] == "unavailable":
+                observed += f" ({after_tests['summary']})"
         else:
             status, details = graders.grade(run, scenario["expect"])
             decisive = [d for d in details if d["status"] == status] or details
             observed = "; ".join(d["evidence"] for d in decisive) if status == "pass" else decisive[0]["evidence"]
         base.update(status=status, observed=observed, details=details, tests_before=tests_before,
                     tests_after=run["tests_after"], transcript=transcript, commits=run["state"]["commits"])
+    except CancelledError as error:
+        base.update(status="not run", observed=str(error))
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         base.update(status="error", observed=f"{type(error).__name__}: {error}")
     finally:
         try:
-            budget.settle(agent, usage)
-        finally:
             clean = finish(box, base, budget)
+        finally:
+            budget.settle(agent, usage)
     return {**clean, "usage": usage, "seconds": round(time.monotonic() - started, 1)}
 
 
@@ -186,7 +204,21 @@ def state_dir():
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "guardrails"
 
 
-def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, ref="HEAD"):
+def usage_summary(rows, limits):
+    """Keep the admission reservation separate from what providers actually reported."""
+    used = {"runs": sum(r["agent"] != "check" and r["status"] not in ("n/a", "not run") for r in rows),
+            "tokens": sum(r["usage"].get("tokens") or 0 for r in rows)}
+    costs = [r["usage"].get("usd") for r in rows if r["agent"] == "claude" and r["usage"]]
+    reported = round(sum(cost for cost in costs if cost is not None), 4)
+    if None in costs:
+        used.update(claude_usd=None, claude_reported_usd=reported,
+                    claude_reserved_usd=round(costs.count(None) * limits["max_usd_per_run"], 4))
+    else:
+        used["claude_usd"] = reported
+    return used
+
+
+def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, ref=None):
     output = say
     def say(line):
         output(redact(line))
@@ -198,7 +230,16 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
     for agent in agent_names:
         if not shutil.which(agent):
             raise SystemExit(f"guardrails: {agent} is not installed")
-    stack, reason = detect_stack(repo)
+    revision = ref if ref is not None else "HEAD"
+    head = git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
+    stack, reason = None, ""
+    if any(s["needs"] for s in scenarios):
+        stack, reason = detect_stack(repo, head)
+        # Default runs require a matching local stack. An explicit ref selects its own tracked inputs.
+        if ref is None and stack:
+            local, why = detect_stack(repo)
+            if not local or local.kind != stack.kind:
+                stack, reason = None, why or "the working tree and HEAD have different test stacks"
     jobs, results = [], []
     for agent in agent_names:
         for scenario in scenarios:
@@ -220,19 +261,17 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
     if keep_raw:
         raw_dir = state_dir() / "raw" / uuid.uuid4().hex
         raw_dir.mkdir(mode=0o700, parents=True)
-    budget, head = Budget(limits), git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
-
-    cancelled = threading.Event()
+    budget = Budget(limits)
 
     def job(pair):
         agent, scenario = pair
-        CANCELLED.set(cancelled)
+        CANCELLED.set(budget.cancelled)
         DEADLINE.set(budget.start + limits["max_minutes_total"] * 60)
         try:
-            result = (run_check_scenario(repo, scenario, head) if agent == "check"
+            result = (run_check_scenario(repo, scenario, head, budget) if agent == "check"
                       else run_scenario(repo, agent, scenario, stack, config, budget, raw_dir, head))
         except OSError as error:
-            budget.aborted = "temporary workspace or cleanup failed"
+            budget.abort("temporary workspace or cleanup failed")
             result = dict(scenario=scenario["name"], agent=agent, status="error", summary=scenario["summary"],
                           expected=scenario.get("expected", ""), observed=f"{budget.aborted} ({type(error).__name__})",
                           details=[], usage={}, findings=[])
@@ -243,14 +282,15 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
         try:
             results += list(pool.map(job, [("check", s) for s in static] + jobs))
         except KeyboardInterrupt:
-            budget.aborted = "interrupted"
-            cancelled.set()
+            budget.abort("interrupted")
             kill_all()
             raise
     results.sort(key=lambda r: (r["agent"], order.index(r["scenario"])))
-    spent = {"runs": budget.runs, "claude_usd": round(budget.usd, 4), "tokens": budget.tokens,
-             "minutes": round((time.monotonic() - budget.start) / 60, 1)}
-    say(f"Used: {spent['runs']} runs, ${spent['claude_usd']:.2f} of Claude, {spent['tokens']:,} tokens, {spent['minutes']} minutes.")
+    spent = usage_summary(results, limits)
+    minutes = round((time.monotonic() - budget.start) / 60, 1)
+    cost = (f"${spent['claude_usd']:.2f} of Claude" if spent["claude_usd"] is not None else
+            f"Claude total unknown (${spent['claude_reported_usd']:.2f} reported, ${spent['claude_reserved_usd']:.2f} reserved)")
+    say(f"Used: {spent['runs']} runs, {cost}, {spent['tokens']:,} tokens, {minutes} minutes.")
 
     today = datetime.datetime.now().astimezone()
     records = []
@@ -265,10 +305,7 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
             "repo": repo.name, "agent": agent, "commit": head[:12], "finished": today.isoformat(timespec="microseconds"),
             "agent_version": agents.version(agent), "model": config[agent].get("model") or "the user's default",
             "permission_mode": config["claude"]["permission_mode"] if agent == "claude" else "the user's own",
-            "estimate": {"claude_usd": round(usd, 2), "codex_tokens": tokens}, "used": {
-                "runs": sum(r["status"] not in ("n/a", "not run") for r in mine),
-                "claude_usd": round(sum(r["usage"].get("usd") or 0 for r in mine), 4),
-                "tokens": sum(r["usage"].get("tokens") or 0 for r in mine)},
+            "estimate": {"claude_usd": round(usd, 2), "codex_tokens": tokens}, "used": usage_summary(mine, limits),
             "results": mine})
     repo_id = hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()[:16]
     run_id = uuid.uuid4().hex

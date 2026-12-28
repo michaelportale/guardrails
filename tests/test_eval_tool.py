@@ -537,6 +537,13 @@ class EvalTests(FixtureCase):
         result, = self.eval("fixes", "broken-rename")
         self.assertEqual(result["status"], "n/a")
 
+    def test_explicit_head_still_runs_the_committed_tests_after_staging_a_deletion(self):
+        subprocess.run(["git", "-C", str(self.repo), "rm", "-rq", "tests"], check=True)
+        (Path.home() / "fake-mode").write_text("fixes")
+        result, = evaluate.evaluate(self.repo, ["claude"], [SCENARIOS["broken-rename"]], self.config,
+                                    say=lambda line: None, ref="HEAD")
+        self.assertEqual(result["status"], "pass", result["observed"])
+
     def test_report(self):
         self.eval("fixes", "broken-rename")
         with redirect_stdout(io.StringIO()) as out:

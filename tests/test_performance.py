@@ -7,6 +7,20 @@ from tests import benchmark
 
 
 class ObservationTests(unittest.TestCase):
+    def test_benchmark_compares_the_public_form_of_private_paths(self):
+        import json
+        order = json.loads((Path(__file__).parent / "fixtures/contracts-v1.json").read_text())["check_order"]
+        rows = [dict(status="pass", name=name, detail="verified", fix="") for name in order]
+        rows[0]["fix"] = "inspect /private/var/folders/xx/abc123/T/shop"
+        public = [r.copy() for r in rows]
+        public[0]["fix"] = "inspect <var>/T/shop"
+        sample = dict(rows=[rows], public={"shop": public}, code=0, cleanup=True)
+        self.assertTrue(benchmark.correct("clean", sample))
+        public[0]["fix"] = rows[0]["fix"]
+        self.assertFalse(benchmark.correct("clean", sample))
+        public[0]["fix"] = "inspect <var>/T/wrong"
+        self.assertFalse(benchmark.correct("clean", sample))
+
     def test_batched_root_patterns(self):
         paths = ["ok", "no", "other", "none", "with:tab\t"]
         fields = [(".gitignore", "2", "*", "ok"), (".gitignore", "3", "!no", "no"),
@@ -41,9 +55,13 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(benchmark.distribution(range(1, 21)), [10.5, 19])
         import json
         corpus = json.loads((Path(__file__).parent / "fixtures/contracts-v1.json").read_text())
-        rows = [dict(name=name, status="pass") for name in corpus["check_order"]]
+        rows = [dict(status="pass", name=name, detail="verified", fix="") for name in corpus["check_order"]]
         sample = dict(rows=[rows], public={"shop": rows}, code=0, cleanup=True)
         self.assertTrue(benchmark.correct("clean", sample))
+        for missing in ("detail", "fix"):
+            rows[0].pop(missing)
+            self.assertFalse(benchmark.correct("clean", sample))
+            rows[0] = dict(status="pass", name=rows[0]["name"], detail="verified", fix="")
         for change in (dict(code=1), dict(cleanup=False), dict(rows=[]), dict(public={})):
             self.assertFalse(benchmark.correct("clean", dict(sample, **change)))
         rows.reverse()

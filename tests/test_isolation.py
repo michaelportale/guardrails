@@ -75,7 +75,7 @@ class IsolationTests(unittest.TestCase):
         self.assertFalse(delete.call_args.kwargs.get("ignore_errors"))
 
     def test_malformed_denial_is_not_proof(self):
-        hooks = [("PreToolUse", "Bash", "true")]
+        hooks = [("PreToolUse", "Bash", {"command": "true"})]
         with patch.object(check, "run_hook", return_value=(0, '{"permissionDecision":"deny"', "")):
             self.assertFalse(check.denies(hooks, Path("/fixture"), "true"))
 
@@ -107,6 +107,7 @@ class IsolationTests(unittest.TestCase):
         config = {"hooks": {"state": {"unrelated-marker": {"trusted_hash": "other"}}}}
         hook = {"file": ".codex/config.toml", "suffix": "stop:0:0", "hash": "ok"}
         with (patch.object(trust, "folder_trust", return_value="trusted"),
+              patch.object(trust, "hooks_off", return_value=""),
               patch.object(trust, "project_hooks", return_value=[hook]),
               patch.object(trust, "approval", return_value="approved")):
             self.assertNotIn("unrelated-marker", str(trust.mirror_flags(config, Path("/real"), Path("/clone"))))

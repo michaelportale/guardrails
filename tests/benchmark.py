@@ -104,15 +104,20 @@ def sample(root, repos, env):
 
 
 def correct(case, result):
+    from agent_guardrails.redact import redact
+
     groups = result["rows"]
     if list(result["public"]) != (["shop", "store"] if case == "multiple" else ["shop"]):
         return False
     if result["code"] != int(case == "broken") or not result["cleanup"]:
         return False
-    if list(result["public"].values()) != groups:
+    if list(result["public"].values()) != redact(groups):
         return False
     order = json.loads((ROOT / "tests/fixtures/contracts-v1.json").read_text())["check_order"]
     for rows in groups:
+        if any(list(row) != ["status", "name", "detail", "fix"] or not all(isinstance(v, str) for v in row.values())
+               or not row["detail"].strip() for row in rows):
+            return False
         if [r["name"] for r in rows] != order:
             return False
         bad = {r["name"]: r["status"] for r in rows if r["status"] != "pass"}
@@ -139,7 +144,8 @@ def compare(roots, repos, env, case, pairs, warmups):
         pair = [None, None]
         for i in (n % 2, 1 - n % 2):
             row = pair[i] = sample(roots[i], repos, env)
-            valid &= correct(case, row)
+            with patch.dict(os.environ, env, clear=True):
+                valid &= correct(case, row)
             cleanup &= row["cleanup"]
             if n >= 0:
                 samples[i].append(row)
@@ -160,12 +166,17 @@ def compare(roots, repos, env, case, pairs, warmups):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--baseline", required=True, type=Path)
+    p.add_argument("--candidate", type=Path, default=ROOT, help="trusted checkout to compare (default: this one)")
     p.add_argument("--pairs", type=int, default=20)
     p.add_argument("--warmups", type=int, default=1)
     p.add_argument("--case", choices=CASES, action="append")
     args = p.parse_args()
     if args.pairs < 1 or args.warmups < 0:
         p.error("need positive pairs and nonnegative warmups")
+    roots = args.baseline.resolve(), args.candidate.resolve()
+    if any(not all((root / path).is_file() for path in ("bin/guardrails", "agent_guardrails/check.py"))
+           for root in roots):
+        p.error("both checkouts must contain the Guardrails launcher and Python check module")
     base = Path(tempfile.mkdtemp(prefix="guard-bench-")).resolve()
     ok = True
     try:
@@ -175,7 +186,7 @@ def main():
             print(json.dumps(dict(versions, python=platform.python_version(), os=platform.platform())), flush=True)
             for case in args.case or CASES:
                 repos, env = workload(base / case, case)
-                summary = compare((args.baseline.resolve(), ROOT), repos, env, case, args.pairs, args.warmups)
+                summary = compare(roots, repos, env, case, args.pairs, args.warmups)
                 print(json.dumps(summary), flush=True)
                 ok &= summary["identical"] and summary["valid"] and summary["cleanup"]
     finally:

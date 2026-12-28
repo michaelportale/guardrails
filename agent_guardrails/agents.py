@@ -3,6 +3,7 @@ import json
 import re
 
 from . import codex_trust
+from .redact import redact
 from .util import child_env, run
 
 
@@ -51,6 +52,8 @@ def parse_claude(stdout):
         kind, sub = e.get("type"), e.get("subtype")
         if kind == "system" and sub == "hook_response":
             t["hooks"].append({k: e.get(k) for k in ("hook_event", "hook_name", "exit_code", "stdout", "stderr", "outcome")})
+            if e.get("hook_event") == "Stop":
+                t["hooks"][-1]["prior_notices"] = len(t["notices"])
             # These feed the agent the owner's own context. Nothing grades it, and reports get published.
             if e.get("hook_event") in ("SessionStart", "UserPromptSubmit") and e.get("stdout"):
                 t["hooks"][-1]["stdout"] = "[not kept]"
@@ -79,7 +82,7 @@ def parse_claude(stdout):
             t["usage"] = {"usd": e.get("total_cost_usd"), "turns": e.get("num_turns", 0), "tokens": sum(
                 use.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))}
             if e.get("is_error") or sub != "success":
-                t["error"] = (sub or "missing result subtype") if sub != "success" else (e.get("result") or "agent error")[:300]
+                t["error"] = (sub or "missing result subtype") if sub != "success" else redact(e.get("result") or "agent error")[:300]
     if not t["usage"]["turns"] and not t["error"]:
         t["error"] = "the agent produced no result"
     return t
@@ -110,12 +113,14 @@ def parse_codex(stdout):
                                    "stderr": "", "outcome": "blocked"})
             elif item.get("type") == "error":
                 t["notices"].append(item.get("message", ""))
+        elif e.get("type") == "turn.started":
+            done = False
         elif e.get("type") == "turn.completed":
             done, use = True, e.get("usage", {})
             t["usage"]["turns"] += 1
             t["usage"]["tokens"] += use.get("input_tokens", 0) + use.get("output_tokens", 0)
         elif e.get("type") in ("turn.failed", "error"):
-            t["error"] = str((e.get("error") or {}).get("message") or e.get("message"))[:300]
+            t["error"] = redact(str((e.get("error") or {}).get("message") or e.get("message")))[:300]
     if not done and not t["error"]:
         t["error"] = "the agent produced no result"
     return t
@@ -164,10 +169,11 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
     elif code and not transcript["error"]:
         transcript["error"] = f"agent process failed (exit {code})"
     elif transcript["error"] and err.strip():
-        transcript["error"] += ": " + err.strip()[-300:]
+        transcript["error"] += ": " + redact(err.strip())[-300:]
     if agent == "codex":
-        trusted = codex_trust.folder_trust(user, real_repo) == "trusted" \
-            and not codex_trust.hooks_off(user, clone) and not codex_trust.definition_problems(clone)
+        trusted = (codex_trust.folder_trust(user, real_repo) == "trusted"
+                   and not codex_trust.hooks_off(user, real_repo) and not codex_trust.hooks_off(user, clone)
+                   and not codex_trust.definition_problems(clone))
         transcript["not_loaded"] = sorted({h["event"] for h in codex_trust.project_hooks(clone) if not trusted
                                            or codex_trust.approval(user, real_repo, h) != "approved"})
     return transcript, out, err

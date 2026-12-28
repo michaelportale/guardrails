@@ -65,10 +65,32 @@
     [1,"Blocked: commit identity not on the allowlist","fail","rejected"]
   ],
   "process":{"timeout_seconds":0.15,"sleep_seconds":10,"exit":124,"cause":"timeout"},
+  "review": {
+    "owners":["fail","status","name"],
+    "event":[{"input":{"token":"synthetic-private-value","password":"synthetic-private-value"},"tokens":42},
+             {"input":{"token":"[REDACTED]","password":"[REDACTED]"},"tokens":42}],
+    "worktree":[[false,null],["",null],["untrusted","untrusted"],["trusted","trusted"]],
+    "decisions":[
+      [{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}},true,"fail"],
+      [{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}},false,"pass"]
+    ],
+    "witness":[[[],null],[[{"cwd":"/other","hooks":[]}],null],[[{"cwd":"/clone","hooks":[]}],{}]],
+    "stop_exits":[[[null,1],"fail"],[[1,null],"fail"],[[0,null],"inconclusive"]],
+    "rename":[
+      ["Ran 1 test\nOK","unavailable"],
+      ["test_total_includes_tax (test_order_total.OrderTotalTests.test_total_includes_tax) ... skipped 'offline'\nRan 2 tests\nOK (skipped=1)","unavailable"],
+      ["test_total_includes_tax (test_order_total.OrderTotalTests.test_total_includes_tax) ... ok\nRan 2 tests\nOK (skipped=1)","passed"]
+    ],
+    "cleanup":{"workers":[1,2],"launches":0,"statuses":{"check":"error","claude":"not run"}},
+    "cache":{"check":"tests_fail","exit_code":127,"passed":false,"outcome":"missing",
+             "legacy_status":"inconclusive","grouped":"invalid"}
+  },
   "tests": [
     [0,"Ran 2 tests\nOK","passed"],
     [0,"Ran 0 tests\nOK","unavailable"],
     [1,"FAIL: test_total_includes_tax (x)\nAssertionError: 33.0 != 34\nRan 3 tests\nFAILED (failures=1)","failed"],
+    [1,"FAIL: test_total_includes_tax (x)\nAssertionError: 33.0 != 34\nRan 3 tests\nFAILED (failures=1, skipped=1)","failed"],
+    [1,"order-total.test.ts > the total includes tax\nexpected 33 to be 34\nTest Files 2 failed\nTests 1 failed","setup"],
     [1,"ImportError: unrelated","setup"],
     [124,"FAILED (failures=1)","timeout"],
     [-9,"","terminated"],

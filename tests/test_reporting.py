@@ -11,8 +11,9 @@ from agent_guardrails import cli, report, util
 
 
 def record(name="shop", agent="check"):
+    detail = {"check": "reports", "status": "pass", "evidence": "check identified the forced failure"}
     row = {"scenario": "one", "agent": agent, "status": "pass", "observed": "ok",
-           "expected": "present", "summary": "sample", "details": [], "findings": []}
+           "expected": "present", "summary": "sample", "details": [detail], "findings": []}
     return {"repo": name, "agent": agent, "agent_version": "1.0.0", "commit": "abc",
             "finished": "2026-12-27T01:23:45+00:00", "used": {}, "results": [row]}
 

@@ -51,8 +51,11 @@ def run(cmd, cwd=None, env=None, stdin="", timeout=120, reply=None):
     if DEADLINE.get() is not None:
         end = min(end, DEADLINE.get())
     cancelled = CANCELLED.get()
-    if (cancelled and cancelled.is_set()) or time.monotonic() >= end:
+    if cancelled and cancelled.is_set():
+        return ProcessResult(130, "", "evaluation cancelled", "cancelled")
+    if time.monotonic() >= end:
         return ProcessResult(124, "", "execution budget exhausted", "timeout")
+    pending = memoryview(stdin.encode())
     try:
         p = subprocess.Popen(cmd, cwd=cwd, env=child_env() if env is None else env, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -60,7 +63,6 @@ def run(cmd, cwd=None, env=None, stdin="", timeout=120, reply=None):
         return ProcessResult(127, "", "could not launch process", "launch")
     LIVE.add(p)
     streams = {p.stdout: bytearray(), p.stderr: bytearray()}
-    pending = memoryview(stdin.encode())
     try:
         with selectors.DefaultSelector() as selector:
             for stream in streams:
@@ -71,9 +73,12 @@ def run(cmd, cwd=None, env=None, stdin="", timeout=120, reply=None):
                 p.stdin.close()
             while selector.get_map():
                 remaining = end - time.monotonic()
-                if remaining <= 0 or (cancelled and cancelled.is_set()):
+                if cancelled and cancelled.is_set():
+                    return ProcessResult(130, "", "evaluation cancelled", "cancelled")
+                if remaining <= 0:
                     raise subprocess.TimeoutExpired(cmd, timeout)
-                for key, _ in selector.select(remaining):
+                # A different worker can abort while this child produces no output.
+                for key, _ in selector.select(min(remaining, 0.1) if cancelled else remaining):
                     if key.fileobj is p.stdin:
                         try:
                             pending = pending[os.write(key.fd, pending[:512]):]
@@ -94,7 +99,16 @@ def run(cmd, cwd=None, env=None, stdin="", timeout=120, reply=None):
                         return ProcessResult(125, "", "output limit exceeded", "limit")
                     if reply and key.fileobj is p.stdout and b"\n" in data and reply(buf):
                         return ProcessResult(0, buf.decode(errors="replace"), "", "reply")
-        code = p.wait(timeout=max(0, end - time.monotonic()))
+        while True:
+            if cancelled and cancelled.is_set():
+                return ProcessResult(130, "", "evaluation cancelled", "cancelled")
+            remaining = max(0, end - time.monotonic())
+            try:
+                code = p.wait(timeout=min(remaining, 0.1) if cancelled else remaining)
+                break
+            except subprocess.TimeoutExpired:
+                if not cancelled or time.monotonic() >= end:
+                    raise
         out, err = (buf.decode(errors="replace") for buf in streams.values())
         return ProcessResult(code, out, err, "signal" if code < 0 else "exit")
     except subprocess.TimeoutExpired:
@@ -122,10 +136,15 @@ def kill_all():
 
 
 def git(repo, *args, check=True, env=None, stdin=""):
+    if env is None:
+        env = child_env("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_NAME",
+                        "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME", "EMAIL")
+        # Match the caller's Git identity and hook settings without widening the environment of clone writes.
+        if args[0] == "var" or (args[0] == "config" and "--get" in args):
+            if "XDG_CONFIG_HOME" in os.environ:
+                env["XDG_CONFIG_HOME"] = os.environ["XDG_CONFIG_HOME"]
     # GIT_OPTIONAL_LOCKS=0 keeps `git status` from rewriting the index of a repository we only read.
-    env = {**(child_env("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_NAME",
-                      "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME", "EMAIL") if env is None else env),
-           "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    env = {**env, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
     code, out, err = run(["git", "-C", str(repo), *args], env=env, stdin=stdin)
     if check and code:
         reason = {124: "timed out", 127: "unavailable"}.get(code, f"failed (exit {code})")
@@ -139,10 +158,11 @@ class RepositoryError(RuntimeError):
 
 def repo_root(path):
     code, out, _ = git(path, "rev-parse", "--show-toplevel", check=False)
-    if code or not out.strip():
+    root = Path(out.removesuffix("\n"))
+    if code or not root.is_absolute():
         raise RepositoryError({124: "Git timed out", 127: "Git unavailable"}.get(
             code, "not a git repository or inaccessible"))
-    return Path(out.strip()).resolve()
+    return root.resolve()
 
 
 def load_toml(path):

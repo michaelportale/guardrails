@@ -8,7 +8,7 @@ To refresh one, run `./bin/guardrails eval <repo> --scenario <name> --keep-raw`.
 
 ## Behavioral contract v1
 
-[contracts-v1.json](contracts-v1.json) contains reviewed examples. Run `python3 -m unittest tests.test_contracts` from the repository root. The data is portable. A new adapter can use these inputs directly without importing the Python application.
+[contracts-v1.json](contracts-v1.json) contains reviewed examples. Run `python3 -m unittest tests.test_contracts tests.test_probe_evidence tests.test_run_lifecycle` from the repository root. The data is portable. A new adapter can use these inputs directly without importing the Python application.
 
 | Section | Interpretation |
 |---|---|
@@ -19,6 +19,7 @@ To refresh one, run `./bin/guardrails eval <repo> --scenario <name> --keep-raw`.
 | identity | Feed exit and stderr from a fake guard. Check the status and required evidence phrase without printing the synthetic email. |
 | process, tests | Time out the sleeping child. For each test triple compare exit plus combined output against the required outcome. |
 | transcripts, incomplete | Read the named JSONL stream with the specified provider. Compare hook visibility, first Stop exit, grader and required status. Inject each incomplete Stop event independently. Null means unknown. |
+| review | Replay commands with each synthetic owner. Compare nested private events, explicit worktree trust when main is trusted, PreToolUse denial and harmless decisions, and witness rows for /clone. Apply Stop exits in order. With the original planted test and a repaired Python caller, compare each verbose suite result. Fail a static cleanup before a queued or preparing agent starts. Check a missing runner against both cache formats. The rename and cleanup vectors run in test_probe_evidence and test_run_lifecycle. |
 | legacy, report | Read the single object alone. Check warning, exact filenames, Markdown table row, private permissions and ordered JSON array. |
 
 Check the synthetic marker in raw and decoded output before comparing. The v1 command examples require no replacement of dynamic values. For integration runs, validate generated root, timestamp, commit and duration relationships before assigning stable labels. Never sort findings, discard diagnostic lines or regenerate expectations from a run. Intentional mutations in test_contracts.py exercise the comparator. Review proposed changes to these examples separately from application changes.

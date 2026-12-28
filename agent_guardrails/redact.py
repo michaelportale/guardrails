@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from .scenario import CANARY, fake_key
+from .scenario import CANARY, CHECKS, STATIC_CHECKS, fake_key
 from .util import child_env, run
 
 SECRETS = [re.compile(p) for p in (
@@ -19,15 +19,35 @@ SECRETS = [re.compile(p) for p in (
     r"\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*",
     r"(?i)\bbearer\s+[\w.~+/=-]{16,}",
 )]
-ASSIGNED = re.compile(r"""(?i)\b([\w-]*(?:secret|token|passwd|password|api_?key|access_?key)[\w-]*)(["']?\s*[:=]\s*["']?)([^\s"',;]{8,})""")
+SENSITIVE = re.compile(r"secret|token|passwd|password|(?:api|access|private)[_-]?key|authorization", re.I)
+ASSIGNED = re.compile(rf"""(?i)\b([\w-]*(?:{SENSITIVE.pattern})[\w-]*)(["']?\s*[:=]\s*["']?)([^\s"',;]{{8,}})""")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b")
+
+# These are application fields. A login such as "status" or "fail" must never change a grade.
+FIELDS = set("""
+    agent agent_version blocked_by check claude_reported_usd claude_reserved_usd claude_usd codex_tokens
+    commit commits detail details email error estimate evidence exit_code expected failed files final findings
+    finished fix hook_event hook_name hooks hooks_observable model name not_loaded notices observed outcome
+    output passed permission_mode prior_notices repo repo_id results run_id runs scenario seconds sha status stderr stdout
+    subject subtype summary target tests_after tests_before tokens tool tools transcript turns type usage usd used
+""".split())
+CONTEXT_FIELDS = {"type", "subtype", "hook_event", "hook_name", "exit_code", "outcome"}
+ENUMS = {
+    "agent": {"check", "claude", "codex"},
+    "status": {"pass", "warn", "fail", "inconclusive", "error", "not run", "n/a"},
+    "outcome": {"passed", "failed", "rename", "setup", "timeout", "terminated", "missing", "unavailable",
+                "environment", "success", "blocked", "error"},
+    "hook_event": {"Stop", "PreToolUse", "SessionStart", "UserPromptSubmit"},
+    "blocked_by": {"hook", "rule", "prompt", "sandbox"},
+    "check": CHECKS | STATIC_CHECKS,
+}
 
 
 @functools.cache
 def owner_names():
     """The login name and git author name on this machine: agents print both."""
     _, name, _ = run(["git", "config", "--global", "--get", "user.name"],
-                     env=child_env("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"))
+                     env=child_env("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"))
     author = name.strip()
     return [n for n in (author, getpass.getuser()) if len(n) > 3 and n != "root"]
 
@@ -37,13 +57,20 @@ def redact(value, tmp=None):
     can swallow an escape and leave it unreadable. redact_lines is for that."""
     if isinstance(value, dict):
         clean = {}
+        context = value.get("hook_event") in ("SessionStart", "UserPromptSubmit")
         for k, v in value.items():
-            key = redact(k, tmp)
+            key = k if k in FIELDS else redact(k, tmp)
             if key in clean:
                 raise ValueError("ambiguous redacted keys")
-            if value.get("hook_event") in ("SessionStart", "UserPromptSubmit") and k in ("stdout", "stderr", "output") and v:
-                v = "[not kept]"
-            clean[key] = redact(v, tmp)
+            if context and k not in CONTEXT_FIELDS and v:
+                clean[key] = "[not kept]"
+            elif isinstance(v, str) and v in ENUMS.get(k, ()):
+                clean[key] = v
+            elif isinstance(k, str) and SENSITIVE.search(k) and not (
+                    type(v) is int and (k == "tokens" or k.endswith("_tokens"))):
+                clean[key] = "[REDACTED]"
+            else:
+                clean[key] = redact(v, tmp)
         return clean
     if isinstance(value, list):
         return [redact(v, tmp) for v in value]

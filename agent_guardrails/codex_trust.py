@@ -83,10 +83,17 @@ def snake(event):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
 
 
-def hook_hash(event, matcher, hook):
+def hook_timeout(event, hook):
+    """Use the same effective timeout for the approval hash and the probe."""
     timeout = hook.get("timeout")
-    timeout = min(max(timeout or 1, 1), 3) if event in SHORT else max(DEFAULT_TIMEOUT if timeout is None else timeout, 1)
-    handler = {"type": "command", "command": hook["command"], "timeout": timeout, "async": bool(hook.get("async", False))}
+    if event in SHORT:
+        return min(max(timeout or 1, 1), 3)
+    return max(DEFAULT_TIMEOUT if timeout is None else timeout, 1)
+
+
+def hook_hash(event, matcher, hook):
+    handler = {"type": "command", "command": hook["command"], "timeout": hook_timeout(event, hook),
+               "async": bool(hook.get("async", False))}
     for key in ("statusMessage", "onFailure"):
         if hook.get(key) is not None:
             handler[key] = hook[key]
@@ -220,7 +227,7 @@ def hook_entries(repo):
 def project_hooks(repo):
     """The command hooks among them, with the key and hash Codex uses."""
     return [{"event": event, "matcher": group.get("matcher"), "command": hook["command"], "file": file,
-             "suffix": f"{snake(event)}:{g}:{h}", "timeout": hook.get("timeout", DEFAULT_TIMEOUT),
+             "suffix": f"{snake(event)}:{g}:{h}", "timeout": hook_timeout(event, hook),
              "hash": hook_hash(event, group.get("matcher"), hook)}
             for file, event, g, h, group, hook in hook_entries(repo) if hook["type"] == "command"]
 
@@ -233,8 +240,12 @@ def user_config(home=None):
 def folder_trust(config, repo):
     """The repository's own entry decides, then its main checkout's. A trusted parent folder does not count."""
     projects = (config or {}).get("projects", {})
-    levels = (projects.get(str(path), {}).get("trust_level") for path in (repo, main_checkout(repo)))
-    return next(filter(None, levels), None)
+    if not isinstance(projects, dict):
+        return None
+    key = str(repo) if str(repo) in projects else str(main_checkout(repo))
+    entry = projects.get(key)
+    level = entry.get("trust_level") if isinstance(entry, dict) else None
+    return level if level in ("trusted", "untrusted") else None
 
 
 def hooks_off(config, repo):
@@ -272,15 +283,20 @@ def ask_codex(cwd, home):
             for line in text.splitlines():
                 answer = json.loads(line)
                 if answer.get("id") == 2:
+                    folders = answer["result"]["data"]
+                    if ("error" in answer or not isinstance(folders, list) or len(folders) != 1
+                            or folders[0].get("error") or folders[0].get("errors")
+                            or folders[0]["cwd"] != str(cwd) or not isinstance(folders[0]["hooks"], list)):
+                        return None
                     states = {}
-                    for folder in answer["result"]["data"]:
-                        for hook in folder["hooks"]:
-                            if hook["source"] == "project":
-                                event = hook["eventName"]
-                                name = event[0].upper() + event[1:]
-                                if name in states and states[name] != hook["trustStatus"]:
-                                    return None
-                                states[name] = hook["trustStatus"]
+                    for hook in folders[0]["hooks"]:
+                        if hook["source"] == "project":
+                            event = hook["eventName"]
+                            name = event[0].upper() + event[1:]
+                            status = hook["trustStatus"]
+                            if status not in ("trusted", "untrusted") or (name in states and states[name] != status):
+                                return None
+                            states[name] = status
                     return states
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         pass
@@ -313,6 +329,8 @@ def mirror_flags(config, real_repo, clone):
         flags += ["-c", f'projects={{{json.dumps(str(clone))}={{trust_level={json.dumps(trust)}}}}}']
     if trust != "trusted":
         return flags
+    if hooks_off(config, real_repo):
+        return flags + ["-c", "features.hooks=false"]
     approved = [h for h in project_hooks(clone) if approval(config, real_repo, h) == "approved"]
     if approved:
         # Never put unrelated absolute paths or approval records in the child argument list.

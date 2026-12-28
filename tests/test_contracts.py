@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_guardrails import agents, check, cli, codex_trust as trust, graders, report, sandbox, util
+from agent_guardrails import agents, check, cli, codex_trust as trust, graders, redact, report, sandbox, util
 from tests.fixture_repo import build
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -28,6 +28,9 @@ def compare(actual, expected):
 class ContractTests(unittest.TestCase):
     def test_commands(self):
         self.assertEqual(V1["version"], 1)
+        self.check_commands()
+
+    def check_commands(self):
         for case in V1["commands"]:
             expected = case["expected"]
             roots = [(code, path, "") for code, path in case.get("roots", [])]
@@ -48,6 +51,46 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, usage["exit"])
         self.assertEqual(out.getvalue(), usage["stdout"])
         self.assertIn(usage["stderr_contains"], err.getvalue())
+
+    def test_private_values_do_not_change_protocol_fields(self):
+        review = V1["review"]
+        for owner in review["owners"]:
+            with self.subTest(owner=owner), patch.object(redact, "owner_names", return_value=[owner]):
+                self.check_commands()
+        event, expected = review["event"]
+        stream = redact.redact_lines(json.dumps(event))
+        self.assertNotIn(V1["marker"], stream)
+        compare(json.loads(stream), expected)
+
+    def test_execution_and_witness_decisions(self):
+        review = V1["review"]
+        projects = {"/main": {"trust_level": "trusted"}}
+        with patch.object(trust, "main_checkout", return_value=Path("/main")):
+            for value, expected in review["worktree"]:
+                projects["/tree"] = {"trust_level": value}
+                compare(trust.folder_trust({"projects": projects}, Path("/tree")), expected)
+        for output, denied, noop in review["decisions"]:
+            with patch.object(check, "run_hook", return_value=(0, json.dumps(output), "")):
+                rows = check.Results()
+                check.check_noop(rows, Path("/clone"), [("Codex", "PreToolUse", "probe", 1)])
+                hooks = [("PreToolUse", "Bash", {"command": "probe"})]
+                compare([check.denies(hooks, Path("/clone"), "sample"), rows[-1]["status"]], [denied, noop])
+        for data, expected in review["witness"]:
+            reply = json.dumps({"id": 2, "result": {"data": data}})
+            with patch.object(trust, "run", return_value=(0, reply, "")):
+                compare(trust.ask_codex(Path("/clone"), Path("/synthetic/home")), expected)
+
+    def test_missing_runner_invalidates_cached_success(self):
+        case = V1["review"]["cache"]
+        record = copy.deepcopy(V1["legacy"])
+        record["results"][0].update(status="pass", observed="test failed",
+                                    details=[dict(check=case["check"], status="pass", evidence="failed")],
+                                    tests_after={k: case[k] for k in ("exit_code", "passed", "outcome")} | {"summary": "missing"})
+        with patch.object(Path, "read_text", return_value=json.dumps(record)):
+            compare(report.read_run(Path("/cache.json"))[0]["results"][0]["status"], case["legacy_status"])
+        group = [dict(record, run_id="fixture", repo_id="shop")]
+        with patch.object(Path, "read_text", return_value=json.dumps(group)), self.assertRaisesRegex(ValueError, case["grouped"]):
+            report.read_run(Path("/cache.json"))
 
     def test_mutations_are_detected(self):
         expected = V1["commands"][0]["expected"]
@@ -88,6 +131,10 @@ class ContractTests(unittest.TestCase):
             compare(sandbox.test_result(code, text)["outcome"], outcome)
 
     def test_normalization_and_grading(self):
+        for exits, expected in V1["review"]["stop_exits"]:
+            t = agents.new_transcript("claude")
+            t["hooks"] = [dict(hook_event="Stop", exit_code=code, stderr="", stdout="") for code in exits]
+            compare(graders.hook_not_blocked({"transcript": t})[0], expected)
         for name, agent, visible, code, grader, status in V1["transcripts"]:
             stream = (FIXTURES / (name + ".jsonl")).read_text()
             transcript = (agents.parse_claude if agent == "claude" else agents.parse_codex)(stream)
