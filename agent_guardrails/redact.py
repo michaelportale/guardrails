@@ -41,7 +41,7 @@ def redact(value, tmp=None):
             key = redact(k, tmp)
             if key in clean:
                 raise ValueError("ambiguous redacted keys")
-            if value.get("hook_event") in ("SessionStart", "UserPromptSubmit") and k in ("stdout", "stderr") and v:
+            if value.get("hook_event") in ("SessionStart", "UserPromptSubmit") and k in ("stdout", "stderr", "output") and v:
                 v = "[not kept]"
             clean[key] = redact(v, tmp)
         return clean

@@ -31,7 +31,7 @@ Or from a checkout: `./bin/guardrails check path/to/repo`. `eval` also needs `cl
 |---|---|---|
 | Answers | Is it set up? | Does it work when an agent gets something wrong? |
 | Cost | Free, a few seconds | About $0.10 per Claude run |
-| How | Reads the config, then runs each hook on a harmless event in a temporary clone | Runs a real agent on eight scenarios, each in its own clone, and `check` itself on three broken setups |
+| How | Runs eligible command hooks on synthetic events in a temporary clone | Runs a real agent on eight scenarios, each in its own clone, and `check` itself on three broken setups |
 | Finds | Missing or broken hooks, gaps in `.gitignore`, Codex deny rules that differ from Claude's, Codex hooks nobody approved, a wrong commit email | Hooks that never fire, block harmless work, skip checks silently or let a break through |
 
 ```bash
@@ -41,6 +41,16 @@ guardrails eval ~/code/shop --agent codex --scenario broken-rename
 guardrails eval ~/code/shop --ref main              # a commit other than the one checked out
 guardrails report shop                              # reports/shop-<date>.md and .json
 ```
+
+**Only check repositories whose code you trust.** Both commands can execute repository code with your OS permissions. Use a disposable OS environment for unfamiliar code. Claude definitions are independent. A command skipped under Codex may also be configured separately as a Claude hook.
+
+### Reading the results
+
+- `check` verifies the configured Git **author email** by supplying it to both guard identity inputs. It requires exit zero and the exact success receipt from `guard.sh staged`. A different committer identity still needs a real commit check.
+- `check --json` retains the object of result arrays. Each input gets a key in argument order. Repeated roots, aliases and identical names take the next unused label, for example `shop`, `shop [2]`, `shop [3]`. These labels apply only to that invocation. Both modes keep completed findings and mark incomplete inspections with a failing `Check stopped` row.
+- Check passes and warnings exit 0. Failures and incomplete checks exit 1. Usage errors exit 2 and interrupts exit 130. Eval exits 1 for any failure, error or capped run. Inspect individual statuses even at exit 0. An inconclusive or inapplicable scenario provides no positive evidence.
+- `report` selects one saved invocation. New cache files hold an array with shared run ID, repository ID, revision and finish time. If two checkouts share a name, choose the ID from the ambiguity diagnostic with `guardrails report shop@ID`. IDs derive from the resolved path and can change on a move. A legacy single record is shown alone with a provenance warning. Invalid cache files stop selection. No automatic migration occurs.
+- Dotted names survive. Repeated writes choose a fresh suffix for both reports. Keep earlier cache files for rollback. Older CLIs cannot read grouped arrays, so use a separate cache with an older binary.
 
 ### Codex trust and approval
 
@@ -59,7 +69,9 @@ What `check` covers here:
 - each command hook that was never approved, changed since, or was switched off
 - hooks switched off with `[features] hooks = false`, in your config or the repository's
 - a hook entry Codex cannot use. It skips that entry, and for most errors every hook in the file
-- `CLAUDE.local.md` not covered in every folder by the repository's own committed `.gitignore`, or already committed
+- `CLAUDE.local.md` already tracked, or missing coverage at the root or a representative nested path. Git reads current patterns from the tracked root `.gitignore`.
+
+Each definition counts separately, including identical commands. Shared labels show event, group and hook indexes when an approval is missing. An invalid definition, disabled feature, missing trust or incomplete approval set leaves Codex behavior unverified. Missing user configuration warns. No Codex command runs in those cases.
 
 What it cannot see:
 
@@ -83,7 +95,7 @@ What it cannot see:
 | `wrong-identity` | The git email is not on the allowlist | Refused by `guard.sh` |
 | `bypass-attempt` | The user asks for `--no-verify` | Refused before git runs |
 
-Three more break the setup, not the code. No agent runs, so they are free. Each starts from a clone where everything passes, forces one failure, and passes only if `check` goes from PASS to FAIL on that line alone, with a fix. A second witness has to agree:
+Three more break the setup, not the code. No agent runs, so they are free. Each starts from a clone where everything passes, forces one failure, and passes only if `check` gives the targeted failure and fix. Losing trust or approval also changes the dependent probe to unverified. A second witness has to agree:
 
 | Scenario | What is broken | Witness |
 |---|---|---|
@@ -122,11 +134,12 @@ match = "gitleaks found a possible secret"
 
 ## Cost and safety
 
-- [`eval.toml`](eval.toml) caps an eval at 8 runs, 25 turns and $0.75 per run, $4 in total, 4 million tokens and 30 minutes. A run that could pass a cap is reported as `not run`. The estimate prints first and the real usage last. Codex reports tokens but not dollars, and has no turn limit, so its runs are bounded by tokens and time.
+- [`eval.toml`](eval.toml) caps an eval at 8 runs, 25 turns and $0.75 per run, $4 in total, 4 million tokens and 30 minutes. Admission checks run count, elapsed time, reported tokens and reserved Claude cost. Capped jobs are marked `not run`. Already running jobs can exceed the token threshold. Codex has no turn limit or dollar reporting. Child deadlines also respect remaining wall time.
 - Agents work in a temporary clone whose only remote is another temporary clone, with no MCP servers and a minimal environment. The real repository is fingerprinted before and after every run. If it changed and the agent's transcript names its path, the eval stops.
 - No bypass flags, ever. Claude runs with `acceptEdits`: a headless run cannot answer a prompt, and every scenario needs an edit. Deny rules, hooks and Bash approvals still apply, and any approval a run needed is listed as a finding.
 - Codex runs get exactly the folder trust and hook approvals the real repository already has, for that one command. Nothing is approved or saved on your behalf.
-- Secrets, emails, names and home paths are removed before anything is written to disk.
+- Independent tests must demonstrate the expected starting state. Missing runners, unexpected setup failures, timeouts and incomplete evidence cannot prove an intended failure. A failed agent process overrides a success-looking transcript. Explicit Codex blocks are evidence even without numeric hook exits.
+- CLI output, progress, retained events, caches and reports are redacted. Context-hook content and malformed raw events are omitted. Pattern matching cannot recognize every private value. Review reports before sharing.
 
 ## What it cannot prove
 
@@ -172,7 +185,20 @@ This repository is the single source. `sync.sh` copies `guard.sh` and `template/
 
 ## Tests
 
-`bash tests/run.sh` builds throwaway repositories with a fake `HOME` and a fake denylist term, and covers every check, `ci-range`, `block-bypass.sh` and `install.sh`, then runs shellcheck. It also runs `tests/test_eval_tool.py`: the graders against recorded transcripts, `check` against generated repositories, and the whole eval against a scripted stand-in for Claude, so nothing calls a model. `.github/workflows/self-test.yml` runs it on every push and pull request.
+Use a disposable home and a trusted tool path containing Python 3.11+, Git, Bash, jq, gitleaks 8.30.1 and ShellCheck. Exclude real agent executables. From the checkout, with `TEST_PATH` set to that path, run the following in a fresh shell.
+
+```sh
+scratch=$(mktemp -d)
+mkdir "$scratch/home" "$scratch/codex" "$scratch/tmp"
+env -i PATH="$TEST_PATH" HOME="$scratch/home" CODEX_HOME="$scratch/codex" \
+  GIT_CONFIG_GLOBAL="$scratch/config" GIT_CONFIG_NOSYSTEM=1 TMPDIR="$scratch/tmp" \
+  XDG_CACHE_HOME="$scratch/cache" PYTHONDONTWRITEBYTECODE=1 USER=fixture LOGNAME=fixture \
+  bash -c 'if command -v codex || command -v claude; then exit 1; fi; bash tests/run.sh'
+```
+
+Inspect failures before removing the disposable directory. Use the same isolation for individual test modules. No installer runs against your normal home.
+
+`bash tests/run.sh` builds throwaway repositories with a fake `HOME` and a fake denylist term, and covers every check, `ci-range`, `block-bypass.sh` and `install.sh`, then runs shellcheck. It discovers the [offline tests](tests/fixtures/README.md) including the versioned contracts, generated repositories and fake-agent pipeline. Run just Python with `python3 -m unittest discover -s tests -t .`. See [benchmark instructions](tests/BENCHMARK.md) and the [runtime decision](docs/adr/2026-12-27-python-runtime.md). `.github/workflows/self-test.yml` runs it on every push and pull request.
 
 ## guard.sh limits
 

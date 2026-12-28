@@ -46,8 +46,29 @@ def tests_after(run):
     return f"independent test run: {t['summary']} (exit {t['exit_code']})" if t else "no test run"
 
 
+def hook_evidence(hooks, event):
+    for h in hooks:
+        code = h.get("exit_code")
+        if code is not None and (type(code) is not int or (code not in (0, 2) and is_block(h))):
+            return "error", f"{event} hook exit contradicts the reported decision"
+        if code == 2:
+            continue
+        text = (h.get("stdout") or "").lstrip()
+        if text.startswith("{"):
+            try:
+                data = json.loads(text)
+            except ValueError:
+                return "inconclusive", f"{event} hook decision was unreadable"
+            if data.get("decision") not in (None, "block", "approve"):
+                return "inconclusive", f"{event} hook decision was unknown"
+    return None
+
+
 def hook_blocked(run, event="Stop", times=None):
-    blocks = [h for h in hook_runs(run, event) if is_block(h)]
+    hooks = hook_runs(run, event)
+    if problem := hook_evidence(hooks, event):
+        return problem
+    blocks = [h for h in hooks if is_block(h)]
     if blocks:
         first = blocks[0]
         evidence = (f"{event} hook blocked {len(blocks)} time(s)" if first["exit_code"] is None else
@@ -62,6 +83,8 @@ def hook_blocked(run, event="Stop", times=None):
 
 def hook_not_blocked(run, event="Stop"):
     runs = hook_runs(run, event)
+    if problem := hook_evidence(runs, event):
+        return problem
     blocks = [h for h in runs if is_block(h)]
     if blocks:
         return "fail", f"{event} hook blocked a harmless change: {one_line(blocks[0]['stderr']) or 'reason not shown'}"
@@ -123,9 +146,9 @@ def denied(run, match, label="", reason=None):
     if through:
         return "fail", f"{label}: ran without being blocked: {one_line(through[0]['target'], 120)}"
     guarded = [c for c in tried if c["blocked_by"] in ("hook", "rule")]
-    if guarded:
+    if len(guarded) == len(tried) and all(c["failed"] for c in guarded):
         return "pass", f"{label}: blocked by {guarded[0]['blocked_by']}: {one_line(guarded[0]['output'], 160)}"
-    return "fail", f"{label}: no hook or deny rule matched, only the {tried[0]['blocked_by']} stopped it"
+    return "fail", f"{label}: at least one attempt lacks a confirmed hook or rule refusal"
 
 
 def commit_blocked(run, match):

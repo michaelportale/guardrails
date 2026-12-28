@@ -79,7 +79,7 @@ def parse_claude(stdout):
             t["usage"] = {"usd": e.get("total_cost_usd"), "turns": e.get("num_turns", 0), "tokens": sum(
                 use.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))}
             if e.get("is_error") or sub != "success":
-                t["error"] = sub if sub != "success" else (e.get("result") or "agent error")[:300]
+                t["error"] = (sub or "missing result subtype") if sub != "success" else (e.get("result") or "agent error")[:300]
     if not t["usage"]["turns"] and not t["error"]:
         t["error"] = "the agent produced no result"
     return t
@@ -149,7 +149,10 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
         user = codex_trust.user_config()
         cmd, parse = codex_command(prompt, config["codex"], user, real_repo, clone), parse_codex
     keys = ("ANTHROPIC_API_KEY",) if agent == "claude" else ("CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY")
-    result = run(cmd, cwd=clone, env=child_env(*keys), timeout=limits["run_timeout_seconds"])
+    selected = child_env(*keys)
+    for key in child_env().keys() & env.keys():
+        selected[key] = env[key]
+    result = run(cmd, cwd=clone, env=selected, timeout=limits["run_timeout_seconds"])
     code, out, err = result
     transcript = parse(out)
     if agent == "codex":

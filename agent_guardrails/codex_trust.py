@@ -246,8 +246,12 @@ def hooks_off(config, repo):
             tables.append((f"{path.parent.name}/{path.name}", read_file(path)[0]))
     for where, table in tables:
         features = table.get("features")
+        if "features" in table and not isinstance(features, dict):
+            return f"invalid features table in {where}"
         for key in ("hooks", "codex_hooks"):
-            if isinstance(features, dict) and features.get(key) is False:
+            if features and key in features and not is_bool(features[key]):
+                return f"invalid [features] {key} in {where}"
+            if features and features.get(key) is False:
                 return f"[features] {key} = false in {where}"
     return ""
 
@@ -307,6 +311,8 @@ def mirror_flags(config, real_repo, clone):
     trust = folder_trust(config, real_repo)
     if trust:
         flags += ["-c", f'projects={{{json.dumps(str(clone))}={{trust_level={json.dumps(trust)}}}}}']
+    if trust != "trusted":
+        return flags
     approved = [h for h in project_hooks(clone) if approval(config, real_repo, h) == "approved"]
     if approved:
         # Never put unrelated absolute paths or approval records in the child argument list.

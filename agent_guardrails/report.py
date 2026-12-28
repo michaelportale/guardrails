@@ -57,7 +57,17 @@ def read_run(path):
         if any(not r["results"] or not r["commit"] or any(r.get(k) != first.get(k) for k in keys)
                or any(x["agent"] != r["agent"] for x in r["results"]) for r in rows):
             raise ValueError
+        for row in rows:
+            if row["agent"] not in ("check", "claude", "codex"):
+                raise ValueError
+            for result in row["results"]:
+                if not isinstance(result["observed"], str) or not result["observed"].strip():
+                    raise ValueError
+                if result["status"] == "pass" and any(d["status"] != "pass" for d in result["details"]):
+                    raise ValueError
         if len(set(r["agent"] for r in rows)) != len(rows):
+            raise ValueError
+        if isinstance(data, dict) and ("repo_id" in first or "run_id" in first):
             raise ValueError
         if isinstance(data, list) and not (first["repo_id"] and first["run_id"]):
             raise ValueError

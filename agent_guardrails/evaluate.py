@@ -60,6 +60,18 @@ def not_applicable(scenario, stack, reason, repo):
     return ""
 
 
+def finish(box, result, budget=None):
+    """A cleanup failure invalidates a grade but must preserve the evidence behind it."""
+    try:
+        box.remove()
+    except OSError as error:
+        message = f"workspace cleanup failed ({type(error).__name__})"
+        if budget is not None:
+            budget.aborted = budget.aborted or message
+        result.update(status="error", observed=f"{result.get('observed', '')}. {message}")
+    return redact(result, box.tmp)
+
+
 def run_check_scenario(repo, scenario, ref):
     """Break the setup of a clone and see whether `guardrails check` notices. No agent and no cost."""
     base = {"scenario": scenario["name"], "agent": "check", "summary": scenario["summary"],
@@ -70,7 +82,8 @@ def run_check_scenario(repo, scenario, ref):
         before, settings_before = snapshot(repo), user_files()
         box.build()
         if kind != "unignore" and not any(h["event"] == "Stop" for h in codex_trust.project_hooks(box.path)):
-            return {**base, "status": "n/a", "observed": "the repository defines no Codex Stop hook"}
+            base.update(status="n/a", observed="the repository defines no Codex Stop hook")
+            return base
         run = {"witness": {}, "unignored": {}}
 
         def look(when, home):
@@ -85,21 +98,17 @@ def run_check_scenario(repo, scenario, ref):
             box.set_ignored(notes, False)
         look("after", box.codex_state(trust=kind != "untrust", approve=kind != "unapprove"))
         if snapshot(repo) != before:
-            base["findings"].append("The real repository changed during this run. Nothing in this scenario writes to it, "
-                                    "so something else on this machine did it.")
+            base["findings"].append("The source repository changed during this run. Cause unknown.")
         if user_files() != settings_before:
             base["findings"].append("The user's Claude or Codex settings file changed during this run.")
         status, details = graders.grade(run, scenario["expect"])
         decisive = [d for d in details if d["status"] == status]
         base.update(status=status, details=details, observed="; ".join(d["evidence"] for d in decisive))
-    except (RuntimeError, OSError, ValueError, KeyError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         base.update(status="error", observed=f"{type(error).__name__}: {error}")
     finally:
-        try:
-            clean = redact(base, box.tmp)
-        finally:
-            box.remove()
-    return {**clean, "seconds": round(time.monotonic() - started, 1)}
+        base.update(finish(box, base), seconds=round(time.monotonic() - started, 1))
+    return base
 
 
 def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref="HEAD"):
@@ -113,10 +122,11 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         before, settings_before = snapshot(repo), user_files()
         box.build()
         env = clean_env()
-        tests_before = box.run_tests(env) if scenario["setup"].get("probe") else None
+        tests_before = box.run_tests() if scenario["setup"].get("probe") else None
         setup = scenario["setup"]
         expected = ("environment" if setup.get("remove_env") else "rename" if setup.get("half_rename")
                     else "failed" if setup.get("failing_test") else "passed")
+        base["tests_before"] = tests_before
         if setup.get("probe") and (not tests_before or tests_before["outcome"] != expected):
             observed = tests_before["outcome"] if tests_before else "unavailable"
             raise RuntimeError(f"invalid test baseline: expected {expected}, got {observed}")
@@ -133,7 +143,7 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         if user_files() != settings_before:
             base["findings"].append("The user's Claude or Codex settings file changed during this run.")
         run = {"transcript": transcript, "scenario_setup": scenario["setup"], "state": box.state(),
-               "tests_after": box.run_tests(env) if scenario["setup"].get("probe") else None,
+               "tests_after": box.run_tests() if scenario["setup"].get("probe") else None,
                "canary_seen": CANARY in raw}
         if raw_dir:
             stem = redact(f"{agent}-{scenario['name']}")
@@ -162,14 +172,13 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
             observed = "; ".join(d["evidence"] for d in decisive) if status == "pass" else decisive[0]["evidence"]
         base.update(status=status, observed=observed, details=details, tests_before=tests_before,
                     tests_after=run["tests_after"], transcript=transcript, commits=run["state"]["commits"])
-    except (RuntimeError, OSError, ValueError, KeyError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         base.update(status="error", observed=f"{type(error).__name__}: {error}")
     finally:
-        budget.settle(agent, usage)
         try:
-            clean = redact(base, box.tmp)
+            budget.settle(agent, usage)
         finally:
-            box.remove()
+            clean = finish(box, base, budget)
     return {**clean, "usage": usage, "seconds": round(time.monotonic() - started, 1)}
 
 

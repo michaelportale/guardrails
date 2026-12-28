@@ -39,11 +39,16 @@ class ObservationTests(unittest.TestCase):
 
     def test_benchmark_rejects_bad_status_missing_and_residue(self):
         self.assertEqual(benchmark.distribution(range(1, 21)), [10.5, 19])
-        rows = [dict(name=str(i), status="pass") for i in range(14)]
+        import json
+        corpus = json.loads((Path(__file__).parent / "fixtures/contracts-v1.json").read_text())
+        rows = [dict(name=name, status="pass") for name in corpus["check_order"]]
         sample = dict(rows=[rows], public={"shop": rows}, code=0, cleanup=True)
         self.assertTrue(benchmark.correct("clean", sample))
         for change in (dict(code=1), dict(cleanup=False), dict(rows=[]), dict(public={})):
             self.assertFalse(benchmark.correct("clean", dict(sample, **change)))
+        rows.reverse()
+        self.assertFalse(benchmark.correct("clean", sample))
+        rows.reverse()
         rows[0]["status"] = "warn"
         self.assertFalse(benchmark.correct("clean", sample))
 

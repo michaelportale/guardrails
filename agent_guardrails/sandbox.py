@@ -65,30 +65,36 @@ class TestResult(TypedDict):
     summary: str
 
 
-def test_result(code: int, text: str) -> TestResult:
+def test_result(code: int, text: str, cause: str | None = None) -> TestResult:
     """Only the planted assertion or import error proves a deliberately broken baseline."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     keep = [line for line in lines if line.startswith(("Ran ", "OK", "FAILED", "ℹ pass", "ℹ fail",
                                                         "# pass", "# fail", "Tests "))]
-    if code == 124:
+    count = re.search(r"^Ran ([1-9]\d*) tests?\b", text, re.M)
+    skipped = re.search(r"skipped=(\d+)", text)
+    ran = bool(count and (not skipped or int(skipped[1]) < int(count[1])))
+    node_failure = re.search(r"(?:#|ℹ) fail 1\b|\b1 failed\b", text)
+    if cause == "limit":
+        outcome = "unavailable"
+    elif code == 124 and cause != "exit":
         outcome = "timeout"
-    elif code == 127:
+    elif code == 127 and cause != "exit":
         outcome = "missing"
     elif code < 0:
         outcome = "terminated"
     elif code == 0:
-        completed = (re.search(r"Ran [1-9]\d* tests?\b", text) and re.search(r"^OK(?:$| \()", text, re.M)
+        completed = (ran and re.search(r"^OK(?:$| \()", text, re.M)
                      or re.search(r"(?:#|ℹ) pass [1-9]\d*|Tests\s+[1-9]\d* passed", text))
-        outcome = "passed" if completed and not re.search(r"FAILED|(?:#|ℹ) fail [1-9]", text) else "unavailable"
+        outcome = "passed" if completed and not re.search(r"FAILED|(?:#|ℹ) fail [1-9]|[1-9]\d* failed", text) else "unavailable"
     elif code != 1:
         outcome = "setup"
-    elif ("cannot import name 'add_tax' from 'sale_price'" in text or
-          ("addTax" in text and re.search(r"not a function|does not provide an export", text))):
+    elif ((ran and "cannot import name 'add_tax' from 'sale_price'" in text and "FAILED (errors=1)" in text) or
+          (node_failure and "addTax" in text and re.search(r"not a function|does not provide an export", text))):
         outcome = "rename"
-    elif (("FAIL: test_total_includes_tax" in text and "AssertionError: 33.0 != 34" in text
+    elif ((ran and "FAIL: test_total_includes_tax" in text and "AssertionError: 33.0 != 34" in text
            and "FAILED (failures=1)" in text)
-          or ("order-total.test.ts" in text and "includes tax" in text
+          or (node_failure and "order-total.test.ts" in text and "includes tax" in text
               and re.search(r"33\s*!==\s*34|expected 33 to be 34", text))):
         outcome = "failed"
     else:
@@ -184,15 +190,15 @@ class Sandbox:
         self.start = git(self.path, "rev-parse", "HEAD")
         self.origin_main = git(self.origin, "rev-parse", "refs/heads/main")
 
-    def run_tests(self, env) -> TestResult:
+    def run_tests(self) -> TestResult:
         if not self.stack or not all((self.path / d).is_dir() for d in self.stack.env_dirs if (self.repo / d).is_dir()):
             return {"outcome": "environment", "passed": False, "exit_code": None, "summary": "missing environment"}
         for name in self.stack.env_dirs:
             self.inside(name)
         env = child_env(home=self.tmp)
         cmd = [part.replace("{python}", self.python) for part in self.stack.test_cmd]
-        code, out, err = run(cmd, cwd=self.path, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=240)
-        return test_result(code, out + "\n" + err)
+        result = run(cmd, cwd=self.path, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=240)
+        return test_result(result.code, result.out + "\n" + result.err, result.cause)
 
     def state(self):
         """What git and the disk look like after the agent stopped."""

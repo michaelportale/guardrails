@@ -336,7 +336,7 @@ def check_identity(out, repo, clone):
     hooks_dir = Path(os.path.expanduser(path.strip())) if not code else Path(git(repo, "rev-parse", "--git-common-dir")) / "hooks"
     if not hooks_dir.is_absolute():
         hooks_dir = repo / hooks_dir
-    if os.access(hooks_dir / "pre-commit", os.X_OK):
+    if (hooks_dir / "pre-commit").is_file() and os.access(hooks_dir / "pre-commit", os.X_OK):
         out.add("pass", "Git pre-commit hook", "active")
     else:
         out.add("fail", "Git pre-commit hook", "none is active, so commits are only checked in CI",
@@ -359,15 +359,16 @@ def check_identity(out, repo, clone):
         return
     env = {**child_env("ALLOWED_COMMIT_EMAILS", home=clone.parent), "GIT_AUTHOR_EMAIL": email,
            "GIT_COMMITTER_EMAIL": email, "GIT_AUTHOR_NAME": "Guard check", "GIT_COMMITTER_NAME": "Guard check"}
-    code, _, err = run(["bash", str(guard), "staged"], cwd=clone, env=env)
+    result = run(["bash", str(guard), "staged"], cwd=clone, env=env)
+    code, stdout, err = result
     rejected = "identity not on the allowlist" in err
     receipt = "guard: ok (staged)"
-    if code == 0 and err.strip() == receipt:
+    if code == 0 and not stdout.strip() and err.strip() == receipt:
         out.add("pass", name, "guard.sh verified the configured git author email")
         return
-    if code == 124:
+    if code == 124 and getattr(result, "cause", "timeout") == "timeout":
         reason = "guard timed out"
-    elif code == 127:
+    elif code == 127 and getattr(result, "cause", "launch") == "launch":
         reason = "could not start Bash or the guard"
     elif code == 0 or receipt in err:
         reason = "missing or contradictory guard evidence"
@@ -386,17 +387,26 @@ def check_identity(out, repo, clone):
 def check_repo(repo, home=None):
     """home is another Codex home to read. Only the eval passes one, for its throwaway clones."""
     out = Results()
+    phase = "creation"
     try:
         with tempfile.TemporaryDirectory(prefix="work-") as tmp:
-            clone = make_clone(repo, tmp)
-            check_files(out, repo)
-            claude, rules = check_claude(out, repo, clone)
-            codex = check_codex(out, repo, clone, rules, home)
-            check_scripts(out, repo, [(a, e, c) for a, e, c, _ in claude + codex])
-            check_noop(out, clone, claude + codex)
-            check_identity(out, repo, clone)
-    except Exception as error:
-        out.stopped(error)
+            phase = "cleanup"
+            try:
+                clone = make_clone(repo, tmp)
+                check_files(out, repo)
+                claude, rules = check_claude(out, repo, clone)
+                codex = check_codex(out, repo, clone, rules, home)
+                check_scripts(out, repo, [(a, e, c) for a, e, c, _ in claude + codex])
+                check_noop(out, clone, claude + codex)
+                check_identity(out, repo, clone)
+            except Exception as error:
+                out.stopped(error)
+    except OSError as error:
+        detail = f"workspace {phase} failed ({type(error).__name__})"
+        if out and out[-1]["name"] == "Check stopped":
+            out[-1]["detail"] += f". {detail}"
+        else:
+            out.stopped(RepositoryError(detail))
     return out
 
 

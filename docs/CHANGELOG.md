@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-27 - Verification, evidence and execution boundaries
+
+- Require an affirmative guard receipt for author checks and account for every indexed Codex command. Withhold probes when prerequisites are missing.
+- Separate intentional test failures from setup problems and require consistent process and hook evidence.
+- Preserve partial findings and repeated repositories. Group new evaluation records by invocation and publish private, collision-safe reports. Read legacy records individually with a warning.
+- Restrict child environments, bound output and deadlines, surface cleanup problems and redact before publication.
+- Batch Git ignore reads, scope project metadata to one observation and discover the offline regression and contract modules through the normal test entry point. See the [benchmark](../tests/BENCHMARK.md).
+
 ## 2026-12-22 - Full eval rerun on reel-inbox and dynasty-gm
 - Why: the new `check` scenarios needed a run on real repositories from `main`, and dynasty-gm had never been run with Codex.
 

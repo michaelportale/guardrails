@@ -111,16 +111,19 @@ def correct(case, result):
         return False
     if list(result["public"].values()) != groups:
         return False
+    order = json.loads((ROOT / "tests/fixtures/contracts-v1.json").read_text())["check_order"]
     for rows in groups:
+        if [r["name"] for r in rows] != order:
+            return False
         bad = {r["name"]: r["status"] for r in rows if r["status"] != "pass"}
         if case == "broken":
             failures = (".gitignore", "CLAUDE.local.md ignore", "Claude Stop hook", "Codex hook approval",
                         "Hook scripts", "Hooks on a no-op", "Commit identity")
             expected = {key: "fail" for key in failures}
             expected.update({".claude/settings.json": "warn", "Codex deny rules": "warn"})
-            if len(rows) != 14 or bad != expected:
+            if bad != expected:
                 return False
-        elif len(rows) != 14 or bad != ({"CLAUDE.md": "warn"} if case == "warning" else {}):
+        elif bad != ({"CLAUDE.md": "warn"} if case == "warning" else {}):
             return False
     return True
 
