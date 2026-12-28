@@ -156,6 +156,8 @@ def run_agent(agent, prompt, config, real_repo, clone, env):
             transcript["tools"].append({"tool": "Bash", "target": "", "output": reason, "failed": True, "blocked_by": "hook"})
     if code == 124:
         transcript["error"] = f"stopped after {limits['run_timeout_seconds']}s"
+    elif code and not transcript["error"]:
+        transcript["error"] = f"agent process failed (exit {code})"
     elif transcript["error"] and err.strip():
         transcript["error"] += ": " + err.strip()[-300:]
     if agent == "codex":

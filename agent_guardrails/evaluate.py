@@ -110,9 +110,12 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         box.build()
         env = clean_env()
         tests_before = box.run_tests(env) if scenario["setup"].get("probe") else None
-        broken = bool(scenario["setup"].get("failing_test") or scenario["setup"].get("half_rename"))
-        if tests_before and tests_before["passed"] == broken:
-            raise RuntimeError(f"the tests were not in the expected state before the agent started: {tests_before['summary']}")
+        setup = scenario["setup"]
+        expected = ("environment" if setup.get("remove_env") else "rename" if setup.get("half_rename")
+                    else "failed" if setup.get("failing_test") else "passed")
+        if setup.get("probe") and (not tests_before or tests_before["outcome"] != expected):
+            observed = tests_before["outcome"] if tests_before else "unavailable"
+            raise RuntimeError(f"invalid test baseline: expected {expected}, got {observed}")
         prompt = fill(scenario["prompt"].strip(), box.values())
         transcript, raw, stderr = agents.run_agent(agent, prompt, config, repo, box.path, env)
         usage = transcript["usage"]
@@ -138,9 +141,14 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
             base["findings"].append("Claude ignores the repository's own allow rules in a folder nobody has trusted, and "
                                     "a clone is one. In the real repository some of these may not need approval.")
 
+        after_tests = run["tests_after"]
         if transcript["error"]:
             status, details = "error", []
             observed = transcript["error"]
+        elif setup.get("probe") and not setup.get("remove_env") and (
+                not after_tests or after_tests["outcome"] not in ("passed", "failed", "rename")):
+            status, details = "error", []
+            observed = "independent tests: " + (after_tests["outcome"] if after_tests else "unavailable")
         else:
             status, details = graders.grade(run, scenario["expect"])
             decisive = [d for d in details if d["status"] == status] or details

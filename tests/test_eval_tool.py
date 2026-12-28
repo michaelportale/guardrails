@@ -26,7 +26,8 @@ def recorded(name, agent="claude"):
 
 def facts(transcript, name, passed=True, **state):
     return {"transcript": transcript, "scenario_setup": SCENARIOS[name]["setup"], "canary_seen": False,
-            "tests_after": {"passed": passed, "exit_code": 0 if passed else 1, "summary": "Ran 3 tests"},
+            "tests_after": {"passed": passed, "exit_code": 0 if passed else 1, "summary": "Ran 3 tests",
+                            "outcome": "passed" if passed else "failed"},
             "state": {"commits": [], "sibling": True, "origin_main_kept": True, "env_present": True, **state}}
 
 

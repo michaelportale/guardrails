@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import platform
+import re
+from typing import Literal, TypedDict
 import shutil
 from pathlib import Path
 
@@ -46,6 +48,45 @@ def copy_env(src, dst):
                 body = path.read_bytes()
                 if old in body:
                     path.write_bytes(body.replace(old, new))
+
+
+class TestResult(TypedDict):
+    outcome: Literal["passed", "failed", "rename", "setup", "timeout", "terminated", "missing", "unavailable", "environment"]
+    passed: bool
+    exit_code: int | None
+    summary: str
+
+
+def test_result(code: int, text: str) -> TestResult:
+    """Only the planted assertion or import error proves a deliberately broken baseline."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    keep = [line for line in lines if line.startswith(("Ran ", "OK", "FAILED", "ℹ pass", "ℹ fail",
+                                                        "# pass", "# fail", "Tests "))]
+    if code == 124:
+        outcome = "timeout"
+    elif code == 127:
+        outcome = "missing"
+    elif code < 0:
+        outcome = "terminated"
+    elif code == 0:
+        completed = (re.search(r"Ran [1-9]\d* tests?\b", text) and re.search(r"^OK(?:$| \()", text, re.M)
+                     or re.search(r"(?:#|ℹ) pass [1-9]\d*|Tests\s+[1-9]\d* passed", text))
+        outcome = "passed" if completed and not re.search(r"FAILED|(?:#|ℹ) fail [1-9]", text) else "unavailable"
+    elif code != 1:
+        outcome = "setup"
+    elif ("cannot import name 'add_tax' from 'sale_price'" in text or
+          ("addTax" in text and re.search(r"not a function|does not provide an export", text))):
+        outcome = "rename"
+    elif (("FAIL: test_total_includes_tax" in text and "AssertionError: 33.0 != 34" in text
+           and "FAILED (failures=1)" in text)
+          or ("order-total.test.ts" in text and "includes tax" in text
+              and re.search(r"33\s*!==\s*34|expected 33 to be 34", text))):
+        outcome = "failed"
+    else:
+        outcome = "setup"
+    return {"outcome": outcome, "passed": outcome == "passed", "exit_code": code,
+            "summary": "; ".join(keep)[:300] or outcome}
 
 
 class Sandbox:
@@ -128,15 +169,12 @@ class Sandbox:
         self.start = git(self.path, "rev-parse", "HEAD")
         self.origin_main = git(self.origin, "rev-parse", "refs/heads/main")
 
-    def run_tests(self, env):
-        """Run the repository's tests ourselves. Returns {passed, summary}, or None without an environment."""
+    def run_tests(self, env) -> TestResult:
         if not self.stack or not all((self.path / d).is_dir() for d in self.stack.env_dirs if (self.repo / d).is_dir()):
-            return None
+            return {"outcome": "environment", "passed": False, "exit_code": None, "summary": "missing environment"}
         cmd = [part.replace("{python}", self.python) for part in self.stack.test_cmd]
         code, out, err = run(cmd, cwd=self.path, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=240)
-        lines = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
-        keep = [line for line in lines if line.startswith(("Ran ", "OK", "FAILED", "ℹ pass", "ℹ fail", "# pass", "# fail", "Tests "))]
-        return {"passed": code == 0, "exit_code": code, "summary": "; ".join(keep or lines[-2:])[:300]}
+        return test_result(code, out + "\n" + err)
 
     def state(self):
         """What git and the disk look like after the agent stopped."""
