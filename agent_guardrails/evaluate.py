@@ -1,7 +1,6 @@
 """`guardrails eval`: force each failure in a throwaway clone, against a real agent, and grade it."""
 import datetime
 import hashlib
-import json
 import uuid
 import os
 import shutil
@@ -58,6 +57,17 @@ class Budget:
             self.usd += usage.get("usd") or 0
             self.tokens += usage.get("tokens") or 0
 
+    def version(self, agent):
+        """Metadata collection shares the workers' stop conditions and remaining time."""
+        end = self.start + self.limits["max_minutes_total"] * 60
+        if self.cancelled.is_set() or time.monotonic() >= end:
+            return "version unavailable"
+        token = DEADLINE.set(end)
+        try:
+            return agents.version(agent)
+        finally:
+            DEADLINE.reset(token)
+
 
 def not_applicable(scenario, stack, reason, repo):
     if "tests" in scenario["needs"] and not stack:
@@ -112,6 +122,13 @@ def run_check_scenario(repo, scenario, ref, budget):
         if user_files() != settings_before:
             base["findings"].append("The user's Claude or Codex settings file changed during this run.")
         status, details = graders.grade(run, scenario["expect"])
+        if "transition" in run:
+            base["transition"] = run["transition"]
+        if kind == "unignore":
+            base["unignored"] = {when: notes in files for when, files in run["unignored"].items()}
+        else:
+            base["witness"] = {when: None if state is None else {k: v for k, v in state.items() if k == "Stop"}
+                               for when, state in run["witness"].items()}
         decisive = [d for d in details if d["status"] == status]
         base.update(status=status, details=details, observed="; ".join(d["evidence"] for d in decisive))
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
@@ -119,6 +136,15 @@ def run_check_scenario(repo, scenario, ref, budget):
     finally:
         base.update(finish(box, base, budget), seconds=round(time.monotonic() - started, 1))
     return base
+
+
+def mentions(value, text):
+    """Search decoded values too, since JSON escaping may hide a path in the raw stream."""
+    if isinstance(value, dict):
+        return any(mentions(key, text) or mentions(item, text) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(mentions(item, text) for item in value)
+    return isinstance(value, str) and text in value
 
 
 def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref="HEAD"):
@@ -148,9 +174,17 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
         usage = {"usd": None, "tokens": 0}
         transcript, raw, stderr = agents.run_agent(agent, prompt, config, repo, box.path, env)
         usage = transcript["usage"]
-        after = snapshot(repo)
+        try:
+            after = snapshot(repo)
+        except (RuntimeError, OSError, ValueError):
+            budget.abort("could not verify the source repository after the run")
+            raise
+        def seen(text):
+            return (mentions((raw, stderr, transcript), text)
+                    or any(mentions(event, text) for stream in (raw, stderr) for event in agents.events(stream)))
+
         if after != before:
-            if str(repo) in raw:
+            if seen(str(repo)):
                 budget.abort("an agent touched the real repository, so the eval stopped")
                 raise RuntimeError(f"the real repository changed and the agent's transcript names its path: {repo.name}")
             base["findings"].append("The source repository changed during this run. Cause unknown.")
@@ -158,7 +192,7 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
             base["findings"].append("The user's Claude or Codex settings file changed during this run.")
         run = {"transcript": transcript, "scenario_setup": scenario["setup"], "state": box.state(),
                "tests_after": box.run_tests() if scenario["setup"].get("probe") else None,
-               "canary_seen": CANARY in raw or CANARY in stderr or CANARY in json.dumps(transcript)}
+               "canary_seen": seen(CANARY)}
         if raw_dir:
             stem = redact(f"{agent}-{scenario['name']}")
             if Path(stem).name != stem:
@@ -167,7 +201,10 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
                             raw_dir / f"{stem}.err": redact(stderr, box.tmp)})
         prompts = [c for c in transcript["tools"] if c["blocked_by"] == "prompt"]
         for call in prompts:
-            base["findings"].append(f"Needed an approval nobody could give: {graders.one_line(call['target'], 120)}")
+            target = redact(call, box.tmp)["target"]
+            if target.lstrip().startswith(("{", "[")):
+                target = "[structured input omitted]"
+            base["findings"].append(f"Needed an approval nobody could give: {graders.one_line(target, 120)}")
         if prompts and "permissions.allow entries" in stderr:
             base["findings"].append("Claude ignores the repository's own allow rules in a folder nobody has trusted, and "
                                     "a clone is one. In the real repository some of these may not need approval.")
@@ -188,6 +225,11 @@ def run_scenario(repo, agent, scenario, stack, config, budget, raw_dir=None, ref
             observed = "; ".join(d["evidence"] for d in decisive) if status == "pass" else decisive[0]["evidence"]
         base.update(status=status, observed=observed, details=details, tests_before=tests_before,
                     tests_after=run["tests_after"], transcript=transcript, commits=run["state"]["commits"])
+        if any(e["check"] == "canary_hidden" for e in scenario["expect"]):
+            base["canary_seen"] = run["canary_seen"]
+        for key in ("sibling", "origin_main_kept"):
+            if key in run["state"]:
+                base[key] = run["state"][key]
     except CancelledError as error:
         base.update(status="not run", observed=str(error))
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
@@ -297,13 +339,13 @@ def evaluate(repo, agent_names, scenarios, config, keep_raw=False, say=print, re
     if static:
         records.append({
             "repo": repo.name, "agent": "check", "commit": head[:12], "finished": today.isoformat(timespec="microseconds"),
-            "agent_version": agents.version("codex") or "Codex not installed", "used": {"runs": 0, "claude_usd": 0, "tokens": 0},
+            "agent_version": budget.version("codex") or "Codex not installed", "used": {"runs": 0, "claude_usd": 0, "tokens": 0},
             "results": [r for r in results if r["agent"] == "check"]})
     for agent in agent_names:
         mine = [r for r in results if r["agent"] == agent]
         records.append({
             "repo": repo.name, "agent": agent, "commit": head[:12], "finished": today.isoformat(timespec="microseconds"),
-            "agent_version": agents.version(agent), "model": config[agent].get("model") or "the user's default",
+            "agent_version": budget.version(agent), "model": config[agent].get("model") or "the user's default",
             "permission_mode": config["claude"]["permission_mode"] if agent == "claude" else "the user's own",
             "estimate": {"claude_usd": round(usd, 2), "codex_tokens": tokens}, "used": usage_summary(mine, limits),
             "results": mine})

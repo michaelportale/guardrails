@@ -153,7 +153,8 @@ match = "gitleaks found a possible secret"
 - Claude ignores a repository's own `permissions.allow` list in a clone nobody has trusted, so a run may need approvals that the real repository would not.
 - The probe supports Python `unittest`-style suites in `tests/`, and TypeScript in `src/` with `node --test` or Vitest. Anything else gets `n/a` for the test scenarios.
 - Default runs clone HEAD. Test scenarios also require a matching test stack in the working tree. After staging the removal of all tests, those scenarios are inapplicable. An explicit `--ref`, including `--ref HEAD`, selects tests from that commit alone. Installed packages still come from the local checkout. Agent runs can leave traces under your home directory.
-- An unfamiliar runner format or a dynamic call can leave probe evidence unavailable. Python repairs can use a direct import, an alias or a qualified module call. A warning requires a matching Stop message followed by a visible notice. The leave-it-broken scenario requires the block first.
+- An unfamiliar runner format or a dynamic call can leave probe evidence unavailable. The Python and TypeScript probes recognize direct imports, aliases and qualified calls. The TypeScript probe expects the planted module path and a direct return in the caller. Failures must identify the planted test or its import error.
+- A warning requires a valid, nonblocking Stop message followed by a visible notice. The leave-it-broken scenario requires the block first. One ambiguous refusal cannot establish multiple independent denials.
 
 ## guard.sh: the commit check
 

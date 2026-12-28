@@ -64,8 +64,13 @@ def run_hook(command, event, clone, tool_command="true", timeout=60, user=False)
 
 def hook_decision(event, stdout):
     """Return (decision, problem). A no-op must be allowed, a denial must be explicit."""
+    return parse_hook_output(event, stdout)[:2]
+
+
+def parse_hook_output(event, stdout):
+    """Return a decision, a problem and only the fields of a valid response."""
     if not stdout.lstrip().startswith("{"):
-        return "allow", ""
+        return "allow", "", {}
 
     def unique_keys(pairs):
         obj = dict(pairs)
@@ -76,7 +81,12 @@ def hook_decision(event, stdout):
     try:
         data = json.loads(stdout, object_pairs_hook=unique_keys)
     except ValueError:
-        return None, "prints JSON that does not parse"
+        return None, "prints JSON that does not parse", {}
+    decision, problem = validate_decision(event, data)
+    return decision, problem, {} if problem else data
+
+
+def validate_decision(event, data):
     specific = data.get("hookSpecificOutput", {})
     if not isinstance(specific, dict) or "permissionDecision" in data:
         return None, "prints an invalid hook decision"
@@ -84,6 +94,8 @@ def hook_decision(event, stdout):
         return None, f"answers as {specific.get('hookEventName')}, so its output is ignored"
     if not isinstance(data.get("continue", True), bool) or data.get("decision", "approve") not in ("approve", "block"):
         return None, "prints an invalid hook decision"
+    if data.get("decision") == "approve" and data.get("continue") is False:
+        return None, "prints competing hook decisions"
     if "permissionDecision" in specific:
         decision = specific["permissionDecision"]
         if event != "PreToolUse" or decision not in ("allow", "ask", "deny"):
@@ -174,10 +186,10 @@ def ignored(repo, path):
     return path in ignored_lines(repo, [path])
 
 
-def check_scripts(out, repo, hooks):
+def check_scripts(out, repo, commands):
     """The scripts that hook commands point at exist, are executable and parse."""
     bad, names = [], set()
-    for _, _, command in hooks:
+    for command in commands:
         for rel in re.findall(r"\.(?:claude|codex)/hooks/[\w./-]+", command):
             script = repo / rel
             if rel in names:
@@ -277,7 +289,6 @@ def check_claude(out, repo, clone):
     return [("Claude", e, h["command"], h.get("timeout")) for e, _, h in hooks], rules
 
 
-@codex_trust.observation()
 def check_codex(out, repo, clone, rules, home):
     folder = codex_trust.main_checkout(repo) / ".codex"
     if not any((folder / name).is_file() for name in ("config.toml", "hooks.json")):
@@ -354,14 +365,18 @@ def check_codex(out, repo, clone, rules, home):
 
 def check_identity(out, repo, clone):
     code, path, _ = git(repo, "config", "--get", "core.hooksPath", check=False)
-    hooks_dir = Path(os.path.expanduser(path.strip())) if not code else Path(git(repo, "rev-parse", "--git-common-dir")) / "hooks"
-    if not hooks_dir.is_absolute():
-        hooks_dir = repo / hooks_dir
-    if (hooks_dir / "pre-commit").is_file() and os.access(hooks_dir / "pre-commit", os.X_OK):
-        out.add("pass", "Git pre-commit hook", "active")
+    if code not in (0, 1):
+        out.add("fail", "Git pre-commit hook", "could not verify the hooks directory",
+                "check git config --get core.hooksPath and repository access")
     else:
-        out.add("fail", "Git pre-commit hook", "none is active, so commits are only checked in CI",
-                "run guardrails local/install.sh")
+        hooks_dir = Path(os.path.expanduser(path.strip())) if not code else Path(git(repo, "rev-parse", "--git-common-dir")) / "hooks"
+        if not hooks_dir.is_absolute():
+            hooks_dir = repo / hooks_dir
+        if (hooks_dir / "pre-commit").is_file() and os.access(hooks_dir / "pre-commit", os.X_OK):
+            out.add("pass", "Git pre-commit hook", "active")
+        else:
+            out.add("fail", "Git pre-commit hook", "none is active, so commits are only checked in CI",
+                    "run guardrails local/install.sh")
 
     # Ask guard.sh itself, so its allowlist is not copied here.
     code, ident, _ = git(repo, "var", "GIT_AUTHOR_IDENT", check=False)
@@ -416,8 +431,12 @@ def check_repo(repo, home=None, on_cleanup_error=None):
                 clone = make_clone(repo, tmp)
                 check_files(out, repo)
                 claude, rules = check_claude(out, repo, clone)
-                codex = check_codex(out, repo, clone, rules, home)
-                check_scripts(out, repo, [(a, e, c) for a, e, c, _ in claude + codex])
+                # Inspect every defined script, even when a command is ineligible to run.
+                commands = [command for _, _, command, _ in claude]
+                with codex_trust.observation():
+                    codex = check_codex(out, repo, clone, rules, home)
+                    commands.extend(h["command"] for *_, h in codex_trust.hook_entries(repo) if h["type"] == "command")
+                check_scripts(out, repo, commands)
                 check_noop(out, clone, claude + codex)
                 check_identity(out, repo, clone)
             except Exception as error:

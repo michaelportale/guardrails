@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+- Use one Stop decision parser for inspection, grading and replay. Require distinct refusal evidence, identify the failing probe and recognize TypeScript import aliases and namespace calls.
+- Mask structured tool data in reports and diagnostics. Verify static witnesses, commit results and denial outcomes when loading saved runs.
+- Inspect scripts even when hook execution is unavailable. Stop on Git configuration errors and failed source snapshots. Respect cancellation during version collection.
+
 - Keep CLI verdicts stable during redaction. Mask credentials in nested events and before clipping error messages.
 - Verify hook decisions and timeouts, worktree trust, source feature flags and the identity of independent witnesses.
 - Check the selected test stack and the planted test, cancel workers on cleanup failure and distinguish unknown costs from reservations.

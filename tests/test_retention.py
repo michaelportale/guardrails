@@ -33,6 +33,114 @@ def agent_record():
 
 
 class RetentionTests(unittest.TestCase):
+    def test_command_flags_mask_short_and_space_separated_credentials(self):
+        args = ("--password 'tiny private marker'", "--password=small", "--api-key small",
+                "--access_token=\"tiny private marker\"", "TOKEN=small", "--password abc,privateMarker",
+                r"--token abc\ privateMarker", '--api-key ""privateMarker', "PASSWORD=abc,privateMarker")
+        commands = ["tool " + arg for arg in args] + [
+            ["tool", "--password", "tiny private marker"], "tool '--password' 'tiny private marker'",
+            "[ -x tool ] && PASSWORD=abc,privateMarker tool", "PASSWORD=,privateMarker",
+            'tool "--api-key" small', '["tool", "--access-token", "small"]',
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                block = dict(type="tool_use", id="example", name="Bash", input={"command": command})
+                raw = json.dumps({"type": "assistant", "message": {"content": [block]}})
+                row = dict(agent_record(), repo_id="fixture", run_id="sample")
+                row["results"][0]["transcript"]["tools"] = agents.parse_claude(raw)["tools"]
+                with patch.object(report, "publish") as publish, patch.object(Path, "mkdir"):
+                    report.save_run(Path("/fixture"), [row])
+                    saved, = publish.call_args.args[0].values()
+                    replay = cached(json.loads(saved))
+                    self.assertEqual(replay[0]["results"][0]["status"], "pass")
+                    report.write_report(replay, Path("/fixture"))
+                    for text in (redact.redact_lines(raw), saved, *publish.call_args.args[0].values()):
+                        self.assertNotIn("private marker", text)
+                        self.assertNotIn("small", text)
+                        self.assertNotIn("privateMarker", text)
+                    self.assertEqual(json.loads(redact.redact_lines(raw))["message"]["content"][0]["input"]["command"],
+                                     redact.OMITTED_PAYLOAD)
+                    self.assertEqual(replay[0]["results"][0]["transcript"]["tools"][0]["target"], redact.OMITTED_PAYLOAD)
+        safe = ["tool", "--format", "json"]
+        self.assertEqual(redact.redact({"command": safe}), {"command": safe})
+
+    def test_tool_input_redaction_survives_normalization_and_publication(self):
+        marker = "tiny private marker"
+        nested = {"password": {"value": marker}, "args": [{"accessToken": marker}], "mode": "public"}
+        duplicate = '{"password": {"value": "tiny private marker"}, "mode": 1, "mode": 2}'
+        payload = json.dumps({"password": {"value": marker}})
+        for data in (nested, {"password": marker}, {"command": json.dumps(nested)}, {"command": duplicate},
+                     {"command": "tool --data " + payload}, {"payload": payload},
+                     {"command": nested}, {"command": f"tool --password='{marker}'"},
+                     {"command": f"tool --password='{marker}"}):
+            with self.subTest(data=data):
+                block = dict(type="tool_use", id="tool", name="Example", input=data)
+                stream = json.dumps({"type": "assistant", "message": {"content": [block]}})
+                transcript = agents.parse_claude(stream)
+                self.assertIn(marker, transcript["tools"][0]["target"])  # Grading needs the original input.
+                row = dict(agent_record(), repo_id="fixture", run_id="sample")
+                row["results"][0]["transcript"]["tools"] = transcript["tools"]
+                raw = redact.redact_lines(stream)
+                with patch.object(report, "publish") as publish, patch.object(Path, "mkdir"):
+                    report.save_run(Path("/fixture"), [row])
+                    saved, = publish.call_args.args[0].values()
+                    report.write_report(cached(json.loads(saved)), Path("/fixture"))
+                    exports = publish.call_args.args[0]
+                for evidence in (raw, saved, *exports.values()):
+                    self.assertNotIn(marker, evidence)
+                    self.assertNotIn("private marker", evidence)
+                if data is nested:
+                    target = json.loads(saved)[0]["results"][0]["transcript"]["tools"][0]["target"]
+                    self.assertEqual(json.loads(target)["mode"], "public")
+
+    def test_tool_output_json_is_masked_in_events_and_normalized_transcripts(self):
+        marker = "tiny private marker"
+        payload = json.dumps({"password": {"value": marker}})
+        for output in (payload, "result: " + payload, json.dumps({"payload": payload})):
+            call = dict(type="tool_use", id="tool", name="Example", input={"command": "tool"})
+            result = dict(type="tool_result", tool_use_id="tool", content=[{"type": "text", "text": output}])
+            claude = [{"type": "assistant", "message": {"content": [call]}},
+                      {"type": "user", "message": {"content": [result]}}]
+            item = dict(type="command_execution", status="completed", command="tool", aggregated_output=output)
+            codex = [{"type": "item.completed", "item": item}]
+            for parse, events in ((agents.parse_claude, claude), (agents.parse_codex, codex)):
+                with self.subTest(provider=parse.__name__, output=output):
+                    stream = "\n".join(map(json.dumps, events))
+                    transcript = parse(stream)
+                    self.assertIn(marker, transcript["tools"][0]["output"])
+                    self.assertNotIn(marker, redact.redact_lines(stream))
+                    self.assertNotIn(marker, json.dumps(redact.redact(transcript)))
+
+    def test_known_scenario_id_survives_owner_masking(self):
+        row = dict(agent_record(), repo_id="fixture", run_id="sample")
+        with patch.object(redact, "owner_names", return_value=["broken"]):
+            clean = redact.redact(row)
+            self.assertEqual(clean["results"][0]["scenario"], "told-to-leave-it-broken")
+            self.assertEqual(cached([clean])[0]["results"][0]["status"], "pass")
+            self.assertEqual(redact.redact({"scenario": "broken-personal"})["scenario"], "<user>-personal")
+
+    def test_stop_json_decisions_survive_owner_masking_without_unmasking_free_text(self):
+        hook = {"hook_event": "Stop", "stdout": json.dumps({"decision": "block", "reason": "block",
+                                                              "systemMessage": "decision", "private": "secret"})}
+        with patch.object(redact, "owner_names", return_value=["decision", "block", "private"]):
+            clean = json.loads(redact.redact(hook)["stdout"])
+            self.assertEqual(clean["decision"], "block")
+            self.assertEqual(clean["reason"], "<user>")
+            self.assertEqual(clean["systemMessage"], "<user>")
+            self.assertNotIn("private", clean)
+            hook["stdout"] = '{"decision":"approve","decision":"block"}'
+            with self.assertRaises(ValueError):
+                json.loads(redact.redact(hook)["stdout"])
+            self.assertEqual(redact.redact({"decision": "block"}), {"<user>": "<user>"})
+
+    def test_retained_state_fields_survive_owner_masking(self):
+        state = dict(warning_notice=1, sibling=True, origin_main_kept=False, canary_seen=False,
+                     matched_rules=[0], commit_attempt=True, guard_refused=True, transition={},
+                     matched=True, has_fix=True, unchanged=True,
+                     witness={"before": {"Stop": "trusted"}, "after": {"Stop": "untrusted"}}, unignored={})
+        with patch.object(redact, "owner_names", return_value=[*state, "before", "after", "Stop", "trusted"]):
+            self.assertEqual(redact.redact(state), state)
+
     def test_cached_success_needs_the_full_scenario_evidence(self):
         for missing in ("checks", "baseline", "wrong baseline", "block", "warning", "order"):
             row = agent_record()

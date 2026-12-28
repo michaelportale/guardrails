@@ -63,8 +63,11 @@ def parse_claude(stdout):
             for block in e["message"].get("content", []):
                 if block.get("type") == "tool_use":
                     data = block.get("input", {})
-                    target = data.get("command") or data.get("file_path") or data.get("path") or json.dumps(data)
-                    calls[block["id"]] = {"tool": block["name"], "target": str(target), "output": "",
+                    target = data.get("command") or data.get("file_path") or data.get("path") or data
+                    # Keep structured inputs decodable for redaction after grading.
+                    if not isinstance(target, str):
+                        target = json.dumps(target)
+                    calls[block["id"]] = {"tool": block["name"], "target": target, "output": "",
                                           "failed": False, "blocked_by": ""}
                     t["tools"].append(calls[block["id"]])
         elif kind == "user" and isinstance(e.get("message", {}).get("content"), list):

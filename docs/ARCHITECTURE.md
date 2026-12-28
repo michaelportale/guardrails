@@ -58,11 +58,15 @@ Default evaluation checks local test availability and uses the committed runner.
 
 Static scenarios use disposable Codex settings for the clone alone. Force one defect and compare fresh observations with an independent Git or Codex witness. A lost approval or trust entry can also make the dependent deny probe unavailable.
 
+Script inspection stays independent of permission to execute a hook. Only a missing Git setting permits fallback to the default hook directory or omission of a mirrored setting. A failed post-run snapshot stops further agent work. Source path and canary checks cover both streams, decoded events and normalized transcripts. Provider version queries share the evaluation deadline and stop after cancellation.
+
 ## Evidence and publication
 
 Exit status comes from typed findings. Redaction preserves schema fields and grade values, masks credential fields recursively and runs before diagnostic clipping. Unknown Claude cost uses a null `used.claude_usd`, with separate `claude_reported_usd` and `claude_reserved_usd` amounts. The latter counts against the cap.
 
 For a passing probe scenario, the reader checks its expected baseline and ordered checks, then replays the grading rules on the saved events. Each Claude Stop event records how many notices preceded it. The leave-it-broken scenario requires one block, a later warning and a matching visible notice after that warning. Contradictory new grades are rejected on read. Unsupported legacy grades are downgraded in memory without changing the cache.
+
+The reader verifies ordered expectations for all packaged scenarios. Static runs retain the observed transition and the independent witness. Other runs retain applicable commit, canary, sibling and origin evidence. A matching notice index and per-call rule matches keep owner masking from changing an outcome during replay. Structured tool inputs and outputs are masked before display, including nested credentials. Ambiguous sensitive payloads may be omitted.
 
 Save one redacted array per invocation under the XDG cache root in `guardrails/runs/`. Each record has an opaque repository ID, random invocation ID, selected revision and shared finish timestamp. Reject ambiguous names and incomplete evidence. A legacy object stands alone with a warning. Cache and report writes stage private files and publish with exclusive hard links. On ordinary errors remove only links created by that publication. A process crash can still leave a staged file or one of two report links. Filesystems without hard-link support return an error.
 
