@@ -392,6 +392,24 @@ allowed 'git config user.email'
 allowed 'git status && git log --oneline | head'
 allowed 'echo "git commit --no-verify is blocked"'
 
+# The hook must refuse what it cannot read: exit 0 would let every command through unchecked.
+# raw_hook <path> <stdin>: run the hook with that PATH and input. Its exit code lands in the output.
+raw_hook() { local got=0; printf '%s' "$2" | env PATH="$1" /bin/bash "$bypass" > "$tmp/out" 2>&1 || got=$?; echo "exit $got" >> "$tmp/out"; }
+for bad in '' '{bad' 'null' '[]' '{}' '{"tool_input":{}}' '{"tool_input":{"command":null}}' '{"tool_input":{"command":["ls"]}}'; do
+  raw_hook "$PATH" "$bad"; cp "$tmp/out" "$tmp/raw"
+  expect 0 "refuses unreadable input: ${bad:-<empty>}" grep -qx "exit 2" "$tmp/raw"
+done
+expect 0 "says the command could not be checked" grep -qF "could not be checked" "$tmp/raw"
+tools() { local d="$tmp/tools$RANDOM" t; mkdir "$d"; for t in "$@"; do ln -s "$(command -v "$t")" "$d/$t"; done; echo "$d"; }
+ls_call='{"tool_input":{"command":"ls"}}'
+raw_hook "$(tools cat sed tr git jq)" "$ls_call"; cp "$tmp/out" "$tmp/raw"
+expect 0 "allows a harmless command with only the tools it needs" grep -qx "exit 0" "$tmp/raw"
+raw_hook "$(tools cat sed tr git)" "$ls_call"; cp "$tmp/out" "$tmp/raw"
+expect 0 "refuses when jq is missing" grep -qx "exit 2" "$tmp/raw"
+expect 0 "names jq as the cause" grep -qF "jq" "$tmp/raw"
+raw_hook "$(tools cat tr git jq)" "$ls_call"; cp "$tmp/out" "$tmp/raw"
+expect 0 "refuses when sed is missing" grep -qx "exit 2" "$tmp/raw"
+
 echo "# local/install.sh (fake HOME)"
 mkdir -p "$HOME/.claude"
 echo '{"model":"keep","permissions":{"allow":["Bash(ls)"],"deny":["Read(./.env*)"]},"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"other"}]}]}}' > "$HOME/.claude/settings.json"

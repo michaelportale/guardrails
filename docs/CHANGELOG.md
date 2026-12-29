@@ -4,6 +4,7 @@ Newest first.
 
 ## Unreleased
 
+- `block-bypass.sh` refuses a command it cannot check: malformed input, no command, or a missing `jq` or `sed`. It used to allow all of these. Run `local/install.sh` to update the installed copy.
 - `guard.sh` no longer reports ok when it could not look. An unknown revision, a git error or a line that is not UTF-8 used to pass, or hide everything after it.
 - `guard.sh range` checks what a merge commit itself adds, including conflict resolutions, for the denylist, file rules and secrets. Content that a merge only brings together is not reported again.
 - Folder rules apply to paths with accents or quotation marks. Git quotes those names, which hid them from the check.
