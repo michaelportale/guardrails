@@ -4,6 +4,7 @@ Newest first.
 
 ## Unreleased
 
+- A change can no longer switch off its own checks. `guard.sh` ignores `.gitleaks.toml`, `gitleaks:allow` comments and `.gitattributes`, and uses `.gitleaksignore` only as it was before the change. It now needs Git 2.41 or later.
 - `check` no longer passes a setup that cannot work: hooks switched off with `disableAllHooks`, hooks that run in the background or are filtered out by `if`, a Stop hook that does nothing, a tracked `.env` file, or `.env` names that `.gitignore` misses. It warns when hooks or settings are not tracked by git, and runs hooks that use `args` the way Claude Code does.
 - `codex-guard.py` and `check` read a trailing `:*` in a deny rule as a wildcard. `Bash(git clean:*)` used to block nothing in Codex.
 - `bin/guardrails` no longer imports Python files from the current folder, which may be the repository under inspection.
