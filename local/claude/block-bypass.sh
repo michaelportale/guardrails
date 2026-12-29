@@ -9,14 +9,18 @@
 #   - any command that names the personal denylist    (permissions.deny only covers the Read tool)
 #   - reading a .env file with cat, grep, source, <...(templates like .env.example are fine)
 # Exit 2 tells Claude Code to block the call and show the reason to the model.
+# Input it cannot read, or a missing jq or sed, is refused too: exit 0 would let every command through unchecked.
 # A speed bump, not a sandbox: a command written into a script file is not inspected.
 set -u
 set -f # never glob the tokens we split
 
+unchecked() { echo "Blocked by block-bypass.sh: $1, so the command could not be checked. Ask the user to fix this." >&2; exit 2; }
+
+command -v jq >/dev/null || unchecked "jq is not installed or not on PATH"
 input=$(cat)
-cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
+cmd=$(printf '%s' "$input" | jq -er '.tool_input.command | if type == "string" then . else error("no command") end' 2>/dev/null) \
+  || unchecked "the hook input holds no command it can read"
 cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
-[ -n "$cmd" ] || exit 0
 
 block() { echo "Blocked by block-bypass.sh: $1. The privacy checks stay on; fix the cause instead." >&2; exit 2; }
 
@@ -159,7 +163,8 @@ check_git() {
 
 # Drop quoted text that contains spaces (commit messages), unquote the rest,
 # then split into simple commands on ; && || | ( ) and newlines.
-flat=$(printf '%s' "$cmd" | sed -E "s/\"([^\" ]*)\"/\1/g; s/'([^' ]*)'/\1/g; s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g")
+flat=$(printf '%s' "$cmd" | sed -E "s/\"([^\" ]*)\"/\1/g; s/'([^' ]*)'/\1/g; s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g") \
+  || unchecked "sed failed"
 nl=$'\n'
 for sep in '&&' '||' ';' '|' '(' ')' '&'; do flat=${flat//"$sep"/$nl}; done
 
