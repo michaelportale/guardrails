@@ -15,7 +15,8 @@
 #      Terms come from $PERSONAL_DENYLIST (newline-separated) or ~/.config/git/personal-denylist.
 #      A term matches anywhere, case-insensitive; prefix it with "=" to match whole words only
 #      (so "=hell" catches "hell" but not "shell").
-#   3. gitleaks finds no secrets.
+#   3. gitleaks finds no secrets. The change cannot excuse itself: .gitleaks.toml and gitleaks:allow comments are
+#      ignored, and .gitleaksignore counts only as it was before the change.
 #   4. (range mode) No commit author/committer email is on the denylist.
 #   5. Every author/committer email is on the allowlist (staged: `git var`; range: every commit).
 #      Entries are exact or "*suffix", case-insensitive. Extend with $ALLOWED_COMMIT_EMAILS (newline-separated).
@@ -150,6 +151,10 @@ case "$mode" in
     ;;
   *) echo "usage: guard.sh staged | guard.sh range <base> <head> | guard.sh ci-range | guard.sh msg <file>" >&2; exit 2 ;;
 esac
+# A .gitattributes rule such as "* -diff" hides a file from every check below, so read attributes from an empty tree.
+if GIT_ATTR_SOURCE=no-such-tree git check-attr diff x >/dev/null 2>&1; then cannot_check "Git is older than 2.41"; fi
+GIT_ATTR_SOURCE=$(git hash-object -t tree /dev/null) || cannot_check "git could not name the empty tree"
+export GIT_ATTR_SOURCE
 paths | tr '\n\000' '?\n' | sed '/^$/d' | sort -u > "$files" || cannot_check "git could not list the changed files"
 diffs > "$added" || cannot_check "git could not read the changes"
 
@@ -260,7 +265,25 @@ fi
 
 # 3) Secrets.
 if command -v gitleaks >/dev/null 2>&1; then
-  leaks() { gitleaks git --redact --no-banner --log-level error "$@" . >&2 || { red "Blocked: gitleaks found a possible secret."; fail=1; }; }
+  # gitleaks reads its settings from the folder it scans, so scan from one that holds only the trusted ignore file.
+  mkdir "$work/scan" || cannot_check "no temporary folder"
+  git_dir=$(git rev-parse --absolute-git-dir) || cannot_check "git could not find the repository"
+  index=${GIT_INDEX_FILE:-}
+  case "$index" in ''|/*) ;; *) index="$PWD/$index" ;; esac
+  if [ "$mode" = staged ]; then before=HEAD; else before=$base; fi
+  [ -z "$before" ] || git show "$before:.gitleaksignore" > "$work/scan/.gitleaksignore" 2>/dev/null
+  leaks() {
+    (
+      cd "$work/scan" || exit 1
+      unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+      export GIT_DIR="$git_dir"
+      [ -z "$index" ] || export GIT_INDEX_FILE="$index"
+      gitleaks git --redact --no-banner --log-level error --ignore-gitleaks-allow "$@" . >&2
+    ) && return
+    red "Blocked: gitleaks found a possible secret."
+    echo "  If it is not a real one, first add <file>:<rule>:<line> to .gitleaksignore in a separate, reviewed change." >&2
+    fail=1
+  }
   if [ "$mode" = staged ]; then
     leaks --staged
   else

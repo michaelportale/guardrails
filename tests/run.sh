@@ -247,6 +247,54 @@ git -C "$repo" switch -q main; stage old.txt "zebrafixture"; stage .work/old.md 
 git -C "$repo" switch -q feature; git -C "$repo" merge -q --no-edit main
 expect 0 "merging the base branch does not re-report what it already holds (range)" zebra range main HEAD
 
+echo "# a change cannot switch off its own checks"
+# excuse <kind>: stage the way a commit might exempt itself from the secret scan.
+excuse() {
+  case "$1" in
+    .gitleaks.toml)   stage .gitleaks.toml "$(printf '[allowlist]\npaths = [".*"]')" ;;
+    .gitleaksignore)  stage .gitleaksignore "config.ini:aws-access-token:1" ;;
+    .gitattributes)   stage .gitattributes "* -diff" ;;
+    gitleaks:allow)   stage config.ini "aws_access_key_id = $key # gitleaks:allow" ;;
+  esac
+}
+for kind in .gitleaks.toml .gitleaksignore .gitattributes gitleaks:allow; do
+  new_repo; stage config.ini "aws_access_key_id = $key"; excuse "$kind"
+  expect 1 "a key excused by $kind in the same commit is blocked (staged)" staged
+  output_has "gitleaks found a possible secret"
+  git -C "$repo" commit -qm key
+  expect 1 "a key excused by $kind in the same commit is blocked (range)" zebra range HEAD~1 HEAD
+  output_has "gitleaks found a possible secret"
+done
+new_repo; excuse .gitleaksignore; git -C "$repo" commit -qm ignore
+stage config.ini "aws_access_key_id = $key"
+expect 0 "a key excused before the change passes (staged)" staged
+git -C "$repo" commit -qm key
+expect 0 "a key excused before the change passes (range)" zebra range HEAD~1 HEAD
+expect 1 "an excuse added earlier in the same range does not count" zebra range HEAD~2 HEAD
+new_repo; stage .gitattributes "* -diff"; stage evil.txt "zebrafixture"
+expect 1 "a term hidden by .gitattributes is blocked (staged)" zebra staged
+git -C "$repo" commit -qm term
+expect 1 "a term hidden by .gitattributes is blocked (range)" zebra range HEAD~1 HEAD
+# git can hand a hook its index as a relative path, and a linked worktree has its own git folder.
+hook_index() { (cd "$repo" && GIT_INDEX_FILE=.git/other-index bash "$guard" staged); }
+new_repo; stage a.txt "a"; cp "$repo/.git/index" "$repo/.git/other-index"
+expect 0 "clean change in a relative index passes" hook_index
+stage config.ini "aws_access_key_id = $key"; cp "$repo/.git/index" "$repo/.git/other-index"; git -C "$repo" rm -q --cached config.ini
+expect 1 "key in a relative index is blocked" hook_index
+output_has "gitleaks found a possible secret"
+new_repo; git -C "$repo" worktree add -q "$repo-linked" -b linked; repo="$repo-linked"; stage a.txt "a"
+expect 0 "clean change in a linked worktree passes" staged
+stage config.ini "aws_access_key_id = $key"
+expect 1 "key in a linked worktree is blocked" staged
+output_has "gitleaks found a possible secret"
+# Git before 2.41 does not know GIT_ATTR_SOURCE, so it would still obey .gitattributes.
+mkdir -p "$tmp/oldgit"
+printf '#!/bin/sh\nunset GIT_ATTR_SOURCE\nexec "%s" "$@"\n' "$(command -v git)" > "$tmp/oldgit/git"; chmod +x "$tmp/oldgit/git"
+old_git() { (cd "$repo" && PATH="$tmp/oldgit:$PATH" bash "$guard" staged); }
+new_repo; stage a.txt "a"
+expect 1 "a git too old to ignore .gitattributes fails" old_git
+output_has "2.41"
+
 echo "# the guard never reports ok when it could not look"
 new_repo; stage a.txt "a"; git -C "$repo" commit -qm a
 for bad in "1111111111111111111111111111111111111111 HEAD" "HEAD no-such-branch"; do
