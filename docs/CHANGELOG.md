@@ -4,6 +4,9 @@ Newest first.
 
 ## Unreleased
 
+- `check` no longer passes a setup that cannot work: hooks switched off with `disableAllHooks`, hooks that run in the background or are filtered out by `if`, a Stop hook that does nothing, a tracked `.env` file, or `.env` names that `.gitignore` misses. It warns when hooks or settings are not tracked by git, and runs hooks that use `args` the way Claude Code does.
+- `codex-guard.py` and `check` read a trailing `:*` in a deny rule as a wildcard. `Bash(git clean:*)` used to block nothing in Codex.
+- `bin/guardrails` no longer imports Python files from the current folder, which may be the repository under inspection.
 - `block-bypass.sh` refuses a command it cannot check: malformed input, no command, or a missing `jq` or `sed`. It used to allow all of these. Run `local/install.sh` to update the installed copy.
 - `guard.sh` no longer reports ok when it could not look. An unknown revision, a git error or a line that is not UTF-8 used to pass, or hide everything after it.
 - `guard.sh range` checks what a merge commit itself adds, including conflict resolutions, for the denylist, file rules and secrets. Content that a merge only brings together is not reported again.

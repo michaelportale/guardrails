@@ -53,6 +53,16 @@ guardrails report shop                              # reports/shop-<date>.md and
 - A literal name that also matches another checkout's `name@ID` is ambiguous. A legacy test grade with missing or contradictory evidence appears as inconclusive in the exported reports. Inconsistent new records stop selection. Existing files stay intact.
 - Dotted names survive. Repeated writes choose a fresh suffix for both reports. Keep earlier cache files for rollback. Older CLIs cannot read grouped arrays, so use a separate cache with an older binary.
 
+### Claude hooks
+
+`check` fails when the Claude hooks are defined but cannot do their job:
+
+- `disableAllHooks` is on. A value in `.claude/settings.local.json` decides. Without one, `true` in the project's or your own settings is enough. This was observed on Claude Code 2.1.358. Managed settings are not read.
+- the hook that should block runs in the background (`async`, `asyncRewake`), or its `if` keeps it from running
+- the Stop hook is only `true`, `exit 0` or a script with nothing else in it
+
+It warns when hooks or settings exist here but git does not track them. A pass for the Stop hook means it is defined, and one for the pre-commit hook means it was found. `eval` tests whether the Stop hook blocks broken code.
+
 ### Codex trust and approval
 
 Codex keeps two separate decisions in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`), never in the repository:

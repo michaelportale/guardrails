@@ -18,8 +18,10 @@ SHELLS = {"bash", "dash", "sh", "zsh"}
 
 
 def command_rule(pattern):
-    """Claude's Bash(...) wildcard: * is any text, and a trailing " *" also matches no arguments."""
+    """Claude's Bash(...) wildcard: * is any text, and a trailing " *" or ":*" also matches no arguments."""
     tail = ""
+    if pattern.endswith(":*"):
+        pattern = pattern[:-2] + " *"
     if pattern.endswith(" *"):
         pattern, tail = pattern[:-2], r"(\s.*)?"
     return re.compile(".*".join(map(re.escape, pattern.split("*"))) + tail, re.S)

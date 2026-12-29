@@ -2,9 +2,10 @@
 # Run the CLI from a checkout, with no install. Needs Python 3.11 or later (tomllib).
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd -P)
+# -P keeps the current folder off the import path: it may be the repository under inspection.
 for py in python3 python3.14 python3.13 python3.12 python3.11; do
   if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
-    PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -m agent_guardrails "$@"
+    PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -P -m agent_guardrails "$@"
   fi
 done
 echo "guardrails needs Python 3.11 or later" >&2
