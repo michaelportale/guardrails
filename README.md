@@ -206,5 +206,7 @@ Inspect failures before removing the disposable directory. Use the same isolatio
 
 ## guard.sh limits
 
+- It needs Git 2.35 or later to check merge commits, and fails on an older one. A merge of three or more branches is compared with each parent, so it can report a line that a merged branch already held.
+- Any check that cannot run, such as a commit missing from a shallow clone, blocks instead of passing.
 - On GitHub Free, private repositories cannot require a passing check before merge, so a failure there is a red ✗, not a block.
 - Pull requests from forks receive no secrets, so the denylist check is skipped for them and the job prints a notice saying so; the other checks still run. Same-repository pull requests and pushes require the denylist.
