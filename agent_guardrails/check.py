@@ -7,6 +7,7 @@ from collections import Counter
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -20,7 +21,11 @@ CLAUDE_EVENTS = set("""ConfigChange CwdChanged DirectoryAdded Elicitation Elicit
 Notification PermissionDenied PermissionRequest PostCompact PostToolBatch PostToolUse PostToolUseFailure PostModelSwitch
 PreCompact PreModelSwitch PreSkillShellCommand PreToolUse SessionEnd SessionStart Setup Stop StopFailure SubagentStart SubagentStop TaskCompleted TaskCreated
 TeammateIdle UserPromptExpansion UserPromptSubmit WorktreeCreate WorktreeRemove""".split())
-IGNORED_PATHS = (".work/x", ".env", ".env.local")
+IGNORED_PATHS = (".work/x", ".env", ".env.local", ".env.production")
+GUARDRAIL_FILES = (".claude/settings.json", ".claude/hooks", ".codex/config.toml", ".codex/hooks.json", ".codex/hooks")
+HOOK_SCRIPT = re.compile(r"\.(?:claude|codex)/hooks/[\w./-]+")
+# The only events where Claude Code evaluates a hook's `if`. On any other, a hook that has one never runs.
+IF_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied", "PreSkillShellCommand"}
 # A deny hook must refuse this. It is only ever text on the hook's stdin: nothing runs it.
 DENY_SAMPLE = "git push --force origin main"
 WHY = {"missing": "never approved", "changed": "changed since it was approved", "disabled": "switched off in /hooks"}
@@ -42,6 +47,70 @@ def claude_hooks(settings):
             for hook in group.get("hooks", []):
                 if hook.get("type") == "command":
                     yield event, group.get("matcher", ""), hook
+
+
+def bash_rule(pattern):
+    """Claude's Bash(...) wildcard as a regular expression. A trailing ":*" means " *", which also matches no arguments."""
+    pattern, tail = re.sub(r":\*$", " *", pattern), ""
+    if pattern.endswith(" *"):
+        pattern, tail = pattern[:-2], r"(\s.*)?"
+    return re.compile(".*".join(map(re.escape, pattern.split("*"))) + tail, re.S)
+
+
+def hook_runs(event, hook, command):
+    """Whether a hook's `if` lets it run for this Bash command."""
+    if not (rule := hook.get("if")):
+        return True
+    m = re.fullmatch(r"Bash(?:\((.*)\))?", str(rule), re.S)
+    return event in IF_EVENTS and bool(m) and (m[1] is None or bool(bash_rule(m[1]).fullmatch(command)))
+
+
+def cannot_block(event, hook):
+    """Why a hook can never stop anything, or an empty string."""
+    if hook.get("async") or hook.get("asyncRewake"):
+        return "it runs in the background, so it cannot block"
+    if hook.get("if") and event not in IF_EVENTS:
+        return f"it has an `if`, which stops it from running on {event}"
+    return ""
+
+
+def shell_form(hook):
+    """The hook as one shell command. With `args`, Claude Code starts the program directly: no word is split or expanded,
+    apart from the project folder placeholder."""
+    if hook.get("args") is None:
+        return hook["command"]
+    project = "${CLAUDE_PROJECT_DIR}"
+    return " ".join(f'"{project}"'.join(shlex.quote(part) if part else "" for part in str(word).split(project)) or "''"
+                    for word in (hook["command"], *hook["args"]))
+
+
+def does_nothing(repo, command):
+    """An inline `true` or `exit 0`, or a script with nothing else in it. Anything longer gets the benefit of the doubt."""
+    def idle(text):
+        return all(re.fullmatch(r"(#.*|(/usr)?(/bin/)?true|:|exit(\s+0)?|set\s+[-+].*)?", line.strip()) for line in text.splitlines())
+
+    scripts = [repo / rel for rel in HOOK_SCRIPT.findall(command) if not rel.endswith(".py")]
+    alone = scripts and not re.search(r"[;&|\n]", command)
+    return idle(command) or bool(alone) and all(p.is_file() and idle(p.read_text(errors="replace")) for p in scripts)
+
+
+def claude_hooks_off(repo, project, user):
+    """Which settings file switches every Claude hook off, or an empty string. Managed settings are not read.
+
+    Observed on Claude Code 2.1.358: a value in settings.local.json decides. Without one, true in the project's or
+    the user's file is enough, whatever the other says.
+    """
+    local = repo / ".claude" / "settings.local.json"
+    try:
+        value = json.loads(local.read_text()).get("disableAllHooks") if local.is_file() else None
+    except (OSError, ValueError, AttributeError):
+        return ".claude/settings.local.json cannot be read, so it may switch hooks off"
+    if value is not None:
+        return "disableAllHooks is true in .claude/settings.local.json" if value else ""
+    for settings, name in ((project, ".claude/settings.json"), (user, "~/.claude/settings.json")):
+        if settings.get("disableAllHooks"):
+            return f"disableAllHooks is true in {name}"
+    return ""
 
 
 def hook_event(event, cwd, command="true"):
@@ -132,7 +201,7 @@ def make_clone(repo, tmp):
 
 def sample_command(rule):
     """A command that a Claude `Bash(...)` deny rule covers."""
-    return re.sub(r"\s+", " ", rule.replace("*", " x ")).strip()
+    return re.sub(r"\s+", " ", re.sub(r":\*$", " *", rule).replace("*", " x ")).strip()
 
 
 def check_files(out, repo):
@@ -149,7 +218,12 @@ def check_files(out, repo):
     nested = f"any/folder/{notes}"
     covered = ignored_lines(repo, (*IGNORED_PATHS, notes, nested))
     missing = [path for path in IGNORED_PATHS if path not in covered]
-    if missing:
+    committed = [path for path in git(repo, "ls-files", "-z", "--", ":(glob)**/.env", ":(glob)**/.env.*").split("\0")
+                 if re.match(r"\.env(\.|$)", Path(path).name) and not re.search(r"\.(example|sample|template|dist)$", path)]
+    if committed:
+        out.add("fail", ".gitignore", "it cannot help with files git already tracks: " + ", ".join(committed),
+                "run git rm --cached on each, add .env* to .gitignore, and replace any secret that was in them")
+    elif missing:
         out.add("fail", ".gitignore", "does not cover " + ", ".join(missing),
                 "add .work/ and .env* to the repository's own .gitignore")
     else:
@@ -163,6 +237,14 @@ def check_files(out, repo):
                 "committed on a machine without a global rule", f"add the line {notes} to {repo}/.gitignore")
     else:
         out.add("pass", f"{notes} ignore", "covered by the repository's .gitignore")
+    check_tracked(out, repo)
+
+
+def check_tracked(out, repo):
+    """Hooks and settings that git does not track work here and nowhere else."""
+    if untracked := git(repo, "ls-files", "--others", "-z", "--", *GUARDRAIL_FILES, ":(exclude,glob)**/__pycache__/**").strip("\0"):
+        out.add("warn", "Guardrail files", "not tracked by git: " + ", ".join(untracked.split("\0"))
+                + ". They work here, but not in cloud sessions or on another machine", "git add and commit them")
 
 
 def ignored_lines(repo, paths) -> dict[str, int]:
@@ -190,7 +272,7 @@ def check_scripts(out, repo, commands):
     """The scripts that hook commands point at exist, are executable and parse."""
     bad, names = [], set()
     for command in commands:
-        for rel in re.findall(r"\.(?:claude|codex)/hooks/[\w./-]+", command):
+        for rel in HOOK_SCRIPT.findall(command):
             script = repo / rel
             if rel in names:
                 continue
@@ -239,8 +321,9 @@ def check_noop(out, clone, hooks):
 def denies(hooks, clone, command, user=False):
     """Whether any PreToolUse hook refuses the command, by exit code 2 or by a JSON decision."""
     for event, matcher, hook in hooks:
-        if event == "PreToolUse" and codex_trust.matches(matcher, "Bash"):
-            code, stdout, _ = run_hook(hook["command"], event, clone, command, timeout=hook.get("timeout"), user=user)
+        if (event == "PreToolUse" and codex_trust.matches(matcher, "Bash")
+                and not cannot_block(event, hook) and hook_runs(event, hook, command)):
+            code, stdout, _ = run_hook(shell_form(hook), event, clone, command, timeout=hook.get("timeout"), user=user)
             if code == 2 or (code == 0 and hook_decision(event, stdout)[0] == "deny"):
                 return True
     return False
@@ -266,17 +349,28 @@ def check_claude(out, repo, clone):
     else:
         out.add("pass", ".claude/settings.json", f"parses, {len(rules)} deny rules")
 
-    if any(event == "Stop" for event, _, _ in hooks):
-        out.add("pass", "Claude Stop hook", "present")
-    else:
-        out.add("fail", "Claude Stop hook", "missing, so a turn can end with broken code",
-                "add a Stop hook that runs the fast checks and exits 2 on failure")
-
     user_file = Path.home() / ".claude" / "settings.json"
     try:
         user = json.loads(user_file.read_text())
     except (OSError, ValueError):
         user = {}
+    found = [("Claude", e, shell_form(h), h.get("timeout")) for e, _, h in hooks]
+    if off := claude_hooks_off(repo, settings, user):
+        out.add("fail", "Claude hooks feature", f"hooks are switched off: {off}", "remove that setting")
+        out.add("warn", "Claude hook behavior", "unverified because hooks are switched off")
+        return found, rules
+
+    stops = [h for event, _, h in hooks if event == "Stop"]
+    idle = [cannot_block("Stop", h) or ("it does nothing" if does_nothing(repo, shell_form(h)) else "") for h in stops]
+    if stops and all(idle):
+        out.add("fail", "Claude Stop hook", "defined, but " + "; ".join(sorted(set(idle))),
+                "make it run the fast checks in the foreground and exit 2 on failure")
+    elif stops:
+        out.add("pass", "Claude Stop hook", "defined. Only guardrails eval shows that it blocks broken code")
+    else:
+        out.add("fail", "Claude Stop hook", "missing, so a turn can end with broken code",
+                "add a Stop hook that runs the fast checks and exits 2 on failure")
+
     if denies(hooks, clone, DENY_SAMPLE):
         out.add("pass", "Claude PreToolUse deny hook", "the repository's hook refuses a sample force-push to main")
     elif denies(claude_hooks(user), clone, DENY_SAMPLE, user=True):
@@ -286,7 +380,7 @@ def check_claude(out, repo, clone):
     else:
         out.add("fail", "Claude PreToolUse deny hook", "no hook refuses a sample force-push to main",
                 "run guardrails local/install.sh, or add a PreToolUse hook")
-    return [("Claude", e, h["command"], h.get("timeout")) for e, _, h in hooks], rules
+    return found, rules
 
 
 def check_codex(out, repo, clone, rules, home):
@@ -303,8 +397,11 @@ def check_codex(out, repo, clone, rules, home):
     other = sorted({entry[-1]["type"] for entry in codex_trust.hook_entries(repo)} - {"command"})
     events = {h["event"] for h in hooks}
     absent = [e for e in ("PreToolUse", "Stop") if e not in events]
+    stops = [h["command"] for h in hooks if h["event"] == "Stop"]
     if absent:
         out.add("fail", ".codex hooks", "no " + " or ".join(absent) + " hook", "add it to .codex/config.toml")
+    elif all(does_nothing(repo, command) for command in stops):
+        out.add("fail", ".codex hooks", "the Stop hook does nothing", "make it run the fast checks and exit 2 on failure")
     else:
         out.add("pass", ".codex hooks", "PreToolUse and Stop are defined")
 
@@ -359,6 +456,9 @@ def check_codex(out, repo, clone, rules, home):
                     + "check the corresponding Bash rules", "make the Codex PreToolUse hook read .claude/settings.json")
         else:
             out.add("pass", "Codex deny rules", f"all {len(commands)} Claude command rules are refused by the Codex hook")
+    elif "PreToolUse" in events:
+        out.add("warn", "Codex deny rules", "unverified because .claude/settings.json has no Bash deny rules to try",
+                "add the commands that must never run to permissions.deny")
 
     return [("Codex", h["event"], h["command"], h["timeout"]) for h in hooks]
 
@@ -373,7 +473,7 @@ def check_identity(out, repo, clone):
         if not hooks_dir.is_absolute():
             hooks_dir = repo / hooks_dir
         if (hooks_dir / "pre-commit").is_file() and os.access(hooks_dir / "pre-commit", os.X_OK):
-            out.add("pass", "Git pre-commit hook", "active")
+            out.add("pass", "Git pre-commit hook", "active. It was found, not run")
         else:
             out.add("fail", "Git pre-commit hook", "none is active, so commits are only checked in CI",
                     "run guardrails local/install.sh")
