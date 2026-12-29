@@ -203,6 +203,87 @@ expect 1 "fake AWS key is blocked (staged)" staged
 git -C "$repo" commit -qm key
 expect 1 "fake AWS key is blocked (range)" range_all
 
+echo "# paths git would quote (accents, quotation marks)"
+for p in .work/né.md docs/notes/né.md 'docs/specs/a"b.md' 'app/.codex/é.toml'; do path_case 1 "$p"; done
+path_case 0 docs/plans/né.md
+
+echo "# merge commits: what the merge itself adds is checked, what it only brings together is not"
+zebra() { (cd "$repo" && env PERSONAL_DENYLIST=zebrafixture bash "$guard" "$@"); }
+# start_merge <branch...>: a repo with one commit per branch and an open, uncommitted merge. $base_commit is the range base.
+start_merge() {
+  local b
+  new_repo; base_commit=$(git -C "$repo" rev-parse HEAD)
+  for b in "$@"; do
+    git -C "$repo" switch -qc "$b" "$base_commit"; stage "$b.txt" "$b"; git -C "$repo" commit -qm "$b"
+  done
+  git -C "$repo" switch -q main; stage main.txt "main"; git -C "$repo" commit -qm main
+  git -C "$repo" merge -q --no-ff --no-commit "$@" > /dev/null 2>&1
+}
+start_merge side; git -C "$repo" commit -qm merge
+expect 0 "clean merge passes (range)" zebra range "$base_commit" HEAD
+start_merge side; stage evil.txt "hello zebrafixture"
+expect 1 "term added by a merge is blocked (staged)" zebra staged
+git -C "$repo" commit -qm merge
+expect 1 "term added by a merge is blocked (range)" zebra range "$base_commit" HEAD
+output_has "evil.txt"; output_lacks "zebrafixture"
+start_merge side; stage .work/plan.md "x"; git -C "$repo" commit -qm merge
+expect 1 "scrap file added by a merge is blocked (range)" zebra range "$base_commit" HEAD
+output_has ".work/plan.md"
+start_merge side; stage config.ini "aws_access_key_id = $key"; git -C "$repo" commit -qm merge
+expect 1 "secret added by a merge is blocked (range)" zebra range "$base_commit" HEAD
+output_has "gitleaks found a possible secret"
+start_merge one two; stage evil.txt "hello zebrafixture"; stage config.ini "aws_access_key_id = $key"; git -C "$repo" commit -qm octopus
+expect 0 "the octopus case really has three parents" git -C "$repo" rev-parse -q --verify "HEAD^3"
+expect 1 "term and secret added by an octopus merge are blocked (range)" zebra range "$base_commit" HEAD
+output_has "evil.txt"; output_has "gitleaks found a possible secret"
+new_repo; base_commit=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" switch -qc side; stage README "side"; git -C "$repo" commit -qm side
+git -C "$repo" switch -q main; stage README "main"; git -C "$repo" commit -qm main
+git -C "$repo" merge -q side > /dev/null 2>&1; stage README "zebrafixture"; git -C "$repo" commit -qm merge
+expect 1 "term in a conflict resolution is blocked (range)" zebra range "$base_commit" HEAD
+output_has "README"
+new_repo; git -C "$repo" switch -qc feature; stage f.txt "f"; git -C "$repo" commit -qm f
+git -C "$repo" switch -q main; stage old.txt "zebrafixture"; stage .work/old.md "x"; git -C "$repo" commit -qm old
+git -C "$repo" switch -q feature; git -C "$repo" merge -q --no-edit main
+expect 0 "merging the base branch does not re-report what it already holds (range)" zebra range main HEAD
+
+echo "# the guard never reports ok when it could not look"
+new_repo; stage a.txt "a"; git -C "$repo" commit -qm a
+for bad in "1111111111111111111111111111111111111111 HEAD" "HEAD no-such-branch"; do
+  # shellcheck disable=SC2086 # two arguments on purpose
+  expect 1 "unknown revision fails: $bad" zebra range $bad
+  output_lacks "guard: ok"
+done
+# In a UTF-8 locale macOS awk, sed and cut stop at a byte that is not UTF-8, which used to hide the rest.
+utf8=$(locale -a | grep -iE '^(C|en_US)\.utf-?8$' | head -1)
+expect 0 "this machine has a UTF-8 locale to test with" test -n "$utf8"
+zebra_utf8() { (cd "$repo" && env LC_ALL="$utf8" PERSONAL_DENYLIST=zebrafixture bash "$guard" "$@"); }
+printf 'caf\351\n' > "$repo/a-latin1.txt"; git -C "$repo" add a-latin1.txt; stage z.txt "zebrafixture"
+expect 1 "a term after a non-UTF-8 line is blocked (staged)" zebra_utf8 staged
+output_has "z.txt"; output_lacks "zebrafixture"
+git -C "$repo" commit -qm latin1
+expect 1 "a term after a non-UTF-8 line is blocked (range)" zebra_utf8 range "" HEAD
+output_has "z.txt"
+new_repo; printf 'caf\351 zebrafixture\n' > "$repo/same.txt"; git -C "$repo" add same.txt
+expect 1 "a term on a non-UTF-8 line is blocked (staged)" zebra_utf8 staged
+output_has "same.txt"
+new_repo; stage accents.txt "ZÉBRÉ hellé"
+expect 0 "a whole-word term does not match before an accented letter" env LC_ALL="$utf8" PERSONAL_DENYLIST='=hell' bash -c "cd '$repo' && bash '$guard' staged"
+expect 1 "an accented term matches in the other case" env LC_ALL="$utf8" PERSONAL_DENYLIST='zébré' bash -c "cd '$repo' && bash '$guard' staged"
+printf 'caf\351\nzebrafixture\n' > "$msgfile"
+expect 1 "a term after a non-UTF-8 line is blocked (message)" zebra_utf8 msg "$msgfile"
+new_repo; stage gone.txt "content that goes missing"
+blob=$(git -C "$repo" rev-parse :gone.txt)
+git -C "$repo" commit -qm gone
+rm -f "$repo/.git/objects/${blob:0:2}/${blob:2}"
+expect 1 "a missing object fails (range)" zebra range "" HEAD
+output_lacks "guard: ok"
+new_repo; stage gone.txt "staged content that goes missing"
+blob=$(git -C "$repo" rev-parse :gone.txt); rm -f "$repo/.git/objects/${blob:0:2}/${blob:2}"
+echo "changed since" > "$repo/gone.txt" # git reads an unchanged file from disk and would not miss the object
+expect 1 "a missing object fails (staged)" zebra staged
+output_lacks "guard: ok"
+
 echo "# guard.sh ci-range"
 new_repo
 for c in two three; do echo "$c" > "$repo/$c"; git -C "$repo" add "$c"; git -C "$repo" commit -qm "$c"; done
